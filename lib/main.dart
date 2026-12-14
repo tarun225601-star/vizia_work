@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -35,7 +35,6 @@ void main() async {
       messagingSenderId: "999888777666",
       projectId: "viziawork",
       databaseURL: "https://viziawork-default-rtdb.firebaseio.com/",
-      storageBucket: "viziawork.appspot.com",
     ),
   );
 
@@ -70,12 +69,60 @@ class TileAndSanitaryHubApp extends StatelessWidget {
   }
 }
 
+Uint8List? _decodeBase64Image(String raw) {
+  final String trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  try {
+    final String cleanBase64 =
+        trimmed.contains(',') ? trimmed.split(',').last.trim() : trimmed;
+    return base64Decode(cleanBase64);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String> _pickImageAsBase64({
+  ImageSource source = ImageSource.gallery,
+}) async {
+  final ImagePicker picker = ImagePicker();
+  final XFile? picked = await picker.pickImage(
+    source: source,
+    maxWidth: 640,
+    imageQuality: 50,
+  );
+  if (picked == null) return '';
+  final Uint8List bytes = await picked.readAsBytes();
+  return base64Encode(bytes);
+}
+
+Widget _buildBase64Thumb({
+  required String base64Str,
+  required double width,
+  required double height,
+  required Widget fallback,
+  int? cacheWidth,
+}) {
+  final Uint8List? bytes = _decodeBase64Image(base64Str);
+  if (bytes == null || bytes.isEmpty) {
+    return fallback;
+  }
+  return Image.memory(
+    bytes,
+    width: width,
+    height: height,
+    fit: BoxFit.cover,
+    cacheWidth: cacheWidth,
+    gaplessPlayback: true,
+    errorBuilder: (_, __, ___) => fallback,
+  );
+}
+
 class ShopModel {
   final String id;
   final String name;
   final String address;
   final String phone;
-  final String imageUrl;
+  final String imageBase64;
   final List<String> categories;
   final int createdAt;
 
@@ -84,7 +131,7 @@ class ShopModel {
     required this.name,
     required this.address,
     required this.phone,
-    required this.imageUrl,
+    required this.imageBase64,
     required this.categories,
     required this.createdAt,
   });
@@ -94,7 +141,7 @@ class ShopModel {
       'name': name,
       'address': address,
       'phone': phone,
-      'imageUrl': imageUrl,
+      'imageBase64': imageBase64,
       'categories': categories,
       'createdAt': createdAt,
     };
@@ -112,12 +159,15 @@ class ShopModel {
     }
     if (cats.isEmpty) cats = ['टाइल्स'];
 
+    final String img =
+        (map['imageBase64'] ?? map['imageUrl'] ?? '').toString();
+
     return ShopModel(
       id: id,
       name: (map['name'] ?? 'दुकान').toString(),
       address: (map['address'] ?? '').toString(),
       phone: (map['phone'] ?? '').toString(),
-      imageUrl: (map['imageUrl'] ?? '').toString(),
+      imageBase64: img,
       categories: cats,
       createdAt: (map['createdAt'] is int)
           ? map['createdAt'] as int
@@ -131,14 +181,14 @@ class ShopItemModel {
   final String title;
   final String price;
   final String details;
-  final String imageUrl;
+  final String imageBase64;
 
   ShopItemModel({
     required this.id,
     required this.title,
     required this.price,
     required this.details,
-    required this.imageUrl,
+    required this.imageBase64,
   });
 
   Map<String, dynamic> toMap() {
@@ -146,32 +196,22 @@ class ShopItemModel {
       'title': title,
       'price': price,
       'details': details,
-      'imageUrl': imageUrl,
+      'imageBase64': imageBase64,
     };
   }
 
   factory ShopItemModel.fromMap(String id, Map<dynamic, dynamic> map) {
+    final String img =
+        (map['imageBase64'] ?? map['imageUrl'] ?? '').toString();
+
     return ShopItemModel(
       id: id,
       title: (map['title'] ?? 'आइटम').toString(),
       price: (map['price'] ?? '').toString(),
       details: (map['details'] ?? '').toString(),
-      imageUrl: (map['imageUrl'] ?? '').toString(),
+      imageBase64: img,
     );
   }
-}
-
-Future<String> _uploadCompressedImage(File file, String folder) async {
-  final String fileName = '${DateTime.now().millisecondsSinceEpoch}.jpg';
-  final Reference ref =
-      FirebaseStorage.instance.ref().child(folder).child(fileName);
-
-  final UploadTask task = ref.putFile(
-    file,
-    SettableMetadata(contentType: 'image/jpeg'),
-  );
-  final TaskSnapshot snapshot = await task;
-  return await snapshot.ref.getDownloadURL();
 }
 
 String _cleanPhoneNumber(String rawPhone) {
@@ -187,7 +227,6 @@ Future<void> _sendWhatsAppOrder({
   required ShopModel shop,
   ShopItemModel? item,
   String customNote = '',
-  String customPhotoUrl = '',
 }) async {
   final String waPhone = _cleanPhoneNumber(shop.phone);
   if (waPhone.isEmpty) {
@@ -209,17 +248,16 @@ Future<void> _sendWhatsAppOrder({
       item != null && item.details.isNotEmpty ? '\nविवरण: ${item.details}' : '';
   final String noteLine =
       customNote.trim().isNotEmpty ? '\nनोट: ${customNote.trim()}' : '';
-  final String photoLine = customPhotoUrl.isNotEmpty
-      ? '\nकस्टम फोटो: $customPhotoUrl'
-      : (item != null && item.imageUrl.isNotEmpty
-          ? '\nआइटम फोटो: ${item.imageUrl}'
-          : '');
+  final String hasPhotoLine =
+      (item != null && item.imageBase64.trim().isNotEmpty)
+          ? '\nआइटम फोटो: ऐप में उपलब्ध है'
+          : '';
 
   final String message = '''
 नमस्ते *${shop.name}* (${shop.address}),
 मुझे *Tile and Sanitary Hub* के माध्यम से ऑर्डर/जानकारी चाहिए:
 • ऑर्डर ID: *$orderId*
-• $itemLine$detailLine$noteLine$photoLine
+• $itemLine$detailLine$noteLine$hasPhotoLine
 '''.trim();
 
   final Uri waUri = Uri.parse(
@@ -294,11 +332,19 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
     );
 
     if (confirm == true) {
-      await _shopsRef.child(shop.id).remove();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${shop.name} हटा दी गई।')),
-        );
+      try {
+        await _shopsRef.child(shop.id).remove();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('${shop.name} हटा दी गई।')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('हटाने में एरर: $e'), backgroundColor: Colors.red),
+          );
+        }
       }
     }
   }
@@ -401,8 +447,21 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
           const Divider(height: 1, color: Color(0xFFE2E8F0)),
           Expanded(
             child: StreamBuilder<DatabaseEvent>(
-              stream: _shopsRef.orderByChild('createdAt').onValue,
+              stream: _shopsRef.onValue,
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Text(
+                        'डेटाबेस एरर: ${snapshot.error}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  );
+                }
+
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
@@ -529,16 +588,13 @@ class ShopCard extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: shop.imageUrl.isNotEmpty
-                        ? Image.network(
-                            shop.imageUrl,
-                            width: 84,
-                            height: 84,
-                            fit: BoxFit.cover,
-                            cacheWidth: 240,
-                            errorBuilder: (_, __, ___) => _placeholderThumb(),
-                          )
-                        : _placeholderThumb(),
+                    child: _buildBase64Thumb(
+                      base64Str: shop.imageBase64,
+                      width: 84,
+                      height: 84,
+                      cacheWidth: 200,
+                      fallback: _placeholderThumb(),
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -690,7 +746,7 @@ class _AddShopSheetState extends State<AddShopSheet> {
   final TextEditingController _phoneController = TextEditingController();
   final List<String> _selectedCategories = ['टाइल्स'];
 
-  File? _pickedImage;
+  String _imageBase64 = '';
   bool _isSaving = false;
 
   @override
@@ -701,15 +757,18 @@ class _AddShopSheetState extends State<AddShopSheet> {
     super.dispose();
   }
 
-  Future<void> _pickShopPhoto() async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? picked = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 1080,
-      imageQuality: 70,
-    );
-    if (picked != null) {
-      setState(() => _pickedImage = File(picked.path));
+  Future<void> _pickPhoto() async {
+    try {
+      final String b64 = await _pickImageAsBase64(source: ImageSource.gallery);
+      if (b64.isNotEmpty && mounted) {
+        setState(() => _imageBase64 = b64);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('फोटो चुनने में एरर: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -734,28 +793,31 @@ class _AddShopSheetState extends State<AddShopSheet> {
 
     setState(() => _isSaving = true);
     try {
-      String imageUrl = '';
-      if (_pickedImage != null) {
-        imageUrl = await _uploadCompressedImage(_pickedImage!, 'shop_photos');
-      }
-
       final DatabaseReference newRef = widget.shopsRef.push();
       final ShopModel newShop = ShopModel(
         id: newRef.key ?? '',
         name: name,
         address: address,
         phone: phone,
-        imageUrl: imageUrl,
+        imageBase64: _imageBase64,
         categories: List<String>.from(_selectedCategories),
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
 
       await newRef.set(newShop.toMap());
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$name सेव हो गई!')),
+        );
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('दुकान सेव नहीं हो सकी: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('दुकान सेव नहीं हो सकी: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } finally {
@@ -786,29 +848,32 @@ class _AddShopSheetState extends State<AddShopSheet> {
             ),
             const SizedBox(height: 12),
             GestureDetector(
-              onTap: _pickShopPhoto,
+              onTap: _pickPhoto,
               child: Container(
-                height: 130,
+                height: 125,
                 decoration: BoxDecoration(
                   color: const Color(0xFFF1F5F9),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: const Color(0xFFCBD5E1)),
                 ),
-                child: _pickedImage != null
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: Image.file(_pickedImage!, fit: BoxFit.cover),
-                      )
-                    : const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.add_a_photo_outlined,
-                              size: 32, color: Color(0xFF1E3A8A)),
-                          SizedBox(height: 6),
-                          Text('दुकान की फोटो चुनें (वैकल्पिक)',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
-                        ],
-                      ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: _buildBase64Thumb(
+                    base64Str: _imageBase64,
+                    width: double.infinity,
+                    height: 125,
+                    fallback: const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.add_a_photo_outlined,
+                            size: 32, color: Color(0xFF1E3A8A)),
+                        SizedBox(height: 6),
+                        Text('दुकान की फोटो चुनें (Base64 सेव होगी)',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -911,11 +976,19 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
   }
 
   Future<void> _deleteItem(ShopItemModel item) async {
-    await _itemsRef.child(item.id).remove();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${item.title} हटा दिया गया।')),
-      );
+    try {
+      await _itemsRef.child(item.id).remove();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${item.title} हटा दिया गया।')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('हटाने में एरर: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -986,6 +1059,12 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
             child: StreamBuilder<DatabaseEvent>(
               stream: _itemsRef.onValue,
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Text('आइटम लोड करने में एरर: ${snapshot.error}'),
+                  );
+                }
+
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
                 }
@@ -1028,25 +1107,18 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
                       child: ListTile(
                         leading: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
-                          child: item.imageUrl.isNotEmpty
-                              ? Image.network(
-                                  item.imageUrl,
-                                  width: 56,
-                                  height: 56,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 180,
-                                  errorBuilder: (_, __, ___) => const SizedBox(
-                                    width: 56,
-                                    height: 56,
-                                    child: Icon(Icons.image_not_supported),
-                                  ),
-                                )
-                              : Container(
-                                  width: 56,
-                                  height: 56,
-                                  color: const Color(0xFFE2E8F0),
-                                  child: const Icon(Icons.category_outlined),
-                                ),
+                          child: _buildBase64Thumb(
+                            base64Str: item.imageBase64,
+                            width: 56,
+                            height: 56,
+                            cacheWidth: 150,
+                            fallback: Container(
+                              width: 56,
+                              height: 56,
+                              color: const Color(0xFFE2E8F0),
+                              child: const Icon(Icons.category_outlined),
+                            ),
+                          ),
                         ),
                         title: Text(item.title,
                             style:
@@ -1118,7 +1190,7 @@ class _AddItemSheetState extends State<AddItemSheet> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _priceController = TextEditingController();
   final TextEditingController _detailsController = TextEditingController();
-  File? _pickedImage;
+  String _imageBase64 = '';
   bool _isSaving = false;
 
   @override
@@ -1129,15 +1201,18 @@ class _AddItemSheetState extends State<AddItemSheet> {
     super.dispose();
   }
 
-  Future<void> _pickItemPhoto() async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? picked = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 1080,
-      imageQuality: 70,
-    );
-    if (picked != null) {
-      setState(() => _pickedImage = File(picked.path));
+  Future<void> _pickPhoto() async {
+    try {
+      final String b64 = await _pickImageAsBase64(source: ImageSource.gallery);
+      if (b64.isNotEmpty && mounted) {
+        setState(() => _imageBase64 = b64);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('फोटो चुनने में एरर: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -1155,26 +1230,29 @@ class _AddItemSheetState extends State<AddItemSheet> {
 
     setState(() => _isSaving = true);
     try {
-      String imageUrl = '';
-      if (_pickedImage != null) {
-        imageUrl = await _uploadCompressedImage(_pickedImage!, 'item_photos');
-      }
-
       final DatabaseReference newItemRef = widget.itemsRef.push();
       final ShopItemModel newItem = ShopItemModel(
         id: newItemRef.key ?? '',
         title: title,
         price: _priceController.text.trim(),
         details: _detailsController.text.trim(),
-        imageUrl: imageUrl,
+        imageBase64: _imageBase64,
       );
 
       await newItemRef.set(newItem.toMap());
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$title सेव हो गया!')),
+        );
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('आइटम सेव नहीं हो सका: $e'), backgroundColor: Colors.red),
+          SnackBar(
+            content: Text('आइटम सेव नहीं हो सका: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     } finally {
@@ -1200,7 +1278,7 @@ class _AddItemSheetState extends State<AddItemSheet> {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
             GestureDetector(
-              onTap: _pickItemPhoto,
+              onTap: _pickPhoto,
               child: Container(
                 height: 115,
                 decoration: BoxDecoration(
@@ -1208,20 +1286,23 @@ class _AddItemSheetState extends State<AddItemSheet> {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: const Color(0xFFCBD5E1)),
                 ),
-                child: _pickedImage != null
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: Image.file(_pickedImage!, fit: BoxFit.cover),
-                      )
-                    : const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.image_outlined,
-                              size: 30, color: Color(0xFF1E3A8A)),
-                          SizedBox(height: 4),
-                          Text('आइटम की फोटो चुनें (वैकल्पिक)'),
-                        ],
-                      ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: _buildBase64Thumb(
+                    base64Str: _imageBase64,
+                    width: double.infinity,
+                    height: 115,
+                    fallback: const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.image_outlined,
+                            size: 30, color: Color(0xFF1E3A8A)),
+                        SizedBox(height: 4),
+                        Text('आइटम की फोटो चुनें (Base64 सेव होगी)'),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 10),
