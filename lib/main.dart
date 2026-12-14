@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -343,7 +346,7 @@ Future<void> _sendWhatsAppOrder({
   required UserProfileModel currentUser,
   ShopItemModel? item,
   String customNote = '',
-  bool hasCustomPhoto = false,
+  String customPhotoBase64 = '',
 }) async {
   final String waPhone = _cleanPhoneNumber(shop.phone);
   if (waPhone.isEmpty) {
@@ -359,27 +362,49 @@ Future<void> _sendWhatsAppOrder({
   final String orderId =
       'TSH-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
   final String itemLine = item != null
-      ? 'आइटम: ${item.title}${item.price.isNotEmpty ? ' (${item.price})' : ''}'
+      ? 'चुना गया आइटम/मॉडल: *${item.title}*${item.price.isNotEmpty ? ' (रेट: ${item.price})' : ''}'
       : 'सामान्य ऑर्डर / रेट पूछताछ';
-  final String detailLine =
-      item != null && item.details.isNotEmpty ? '\nविवरण: ${item.details}' : '';
-  final String noteLine =
-      customNote.trim().isNotEmpty ? '\nनोट: ${customNote.trim()}' : '';
-  final String photoNote = hasCustomPhoto
-      ? '\nकस्टम फोटो: कृपया चैट में फोटो भेजें/देखें'
-      : ((item != null && item.imageBase64.trim().isNotEmpty)
-          ? '\nआइटम फोटो: ऐप में उपलब्ध है'
-          : '');
+  final String detailLine = item != null && item.details.isNotEmpty
+      ? '\nमॉडल/साइज विवरण: ${item.details}'
+      : '';
+  final String noteLine = customNote.trim().isNotEmpty
+      ? '\nग्राहक नोट/मात्रा: ${customNote.trim()}'
+      : '';
 
   final String message = '''
 नमस्ते *${shop.name}* (${shop.address}),
-मुझे *Tile and Sanitary Hub* के माध्यम से ऑर्डर/जानकारी चाहिए:
+मुझे *Tile and Sanitary Hub* के माध्यम से यह आइटम ऑर्डर करना है:
 • दुकान ID: *${shop.uniqueShopId}*
 • ऑर्डर ID: *$orderId*
 • ग्राहक: *${currentUser.name}* (${currentUser.phone})
 • पता: ${currentUser.address}
-• $itemLine$detailLine$noteLine$photoNote
+• $itemLine$detailLine$noteLine
 '''.trim();
+
+  final String activeBase64 = customPhotoBase64.trim().isNotEmpty
+      ? customPhotoBase64.trim()
+      : (item != null ? item.imageBase64.trim() : '');
+
+  final Uint8List? photoBytes = _decodeBase64Image(activeBase64);
+
+  if (photoBytes != null && photoBytes.isNotEmpty) {
+    try {
+      final Directory tempDir = await getTemporaryDirectory();
+      final String filePath =
+          '${tempDir.path}/order_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final File imgFile = File(filePath);
+      await imgFile.writeAsBytes(photoBytes, flush: true);
+
+      await Share.shareXFiles(
+        [XFile(imgFile.path, mimeType: 'image/jpeg')],
+        text: message,
+        subject: 'ऑर्डर $orderId - ${shop.name}',
+      );
+      return;
+    } catch (_) {
+      // फ़ाइल शेयर में कोई रुकावट आए तो नीचे टेक्स्ट WhatsApp लिंक चलेगा
+    }
+  }
 
   final Uri waUri = Uri.parse(
     'https://wa.me/$waPhone?text=${Uri.encodeComponent(message)}',
@@ -1964,7 +1989,7 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
                 TextField(
                   controller: _customNoteController,
                   decoration: const InputDecoration(
-                    labelText: 'ऑर्डर नोट / मात्रा (वैकल्पिक)',
+                    labelText: 'मॉडल / मात्रा / नोट (वैकल्पिक)',
                     isDense: true,
                     border: OutlineInputBorder(),
                   ),
@@ -1992,7 +2017,7 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
                           shop: widget.shop,
                           currentUser: widget.currentUser,
                           customNote: _customNoteController.text,
-                          hasCustomPhoto: _customPhotoBase64.isNotEmpty,
+                          customPhotoBase64: _customPhotoBase64,
                         ),
                         icon: const Icon(Icons.chat_rounded, size: 18),
                         label: const Text('WhatsApp ऑर्डर'),
@@ -2092,14 +2117,14 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             IconButton(
-                              tooltip: 'WhatsApp ऑर्डर',
+                              tooltip: 'फोटो के साथ WhatsApp ऑर्डर',
                               onPressed: () => _sendWhatsAppOrder(
                                 context: context,
                                 shop: widget.shop,
                                 currentUser: widget.currentUser,
                                 item: item,
                                 customNote: _customNoteController.text,
-                                hasCustomPhoto: _customPhotoBase64.isNotEmpty,
+                                customPhotoBase64: _customPhotoBase64,
                               ),
                               icon: const Icon(Icons.chat_rounded,
                                   color: Color(0xFF059669)),
