@@ -11,25 +11,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 const String kAppBrandName = 'Tile and Sanitary Hub';
 
-const List<String> kWorkCategories = [
-  'सभी',
-  'नाली / गटर',
-  'मिस्त्री',
-  'लेबर',
-  'ठेकेदार',
-  'प्लंबर',
-  'अन्य काम',
-];
-
-const List<String> kSelectableWorkTypes = [
-  'नाली / गटर',
-  'मिस्त्री',
-  'लेबर',
-  'ठेकेदार',
-  'प्लंबर',
-  'अन्य काम',
-];
-
 /// शुरुआत के 2 मुख्य टैब
 const String kTabDoWork = 'DO_WORK'; // तुमको काम करना है
 const String kTabGetWorkDone = 'GET_WORK_DONE'; // काम कराना है
@@ -306,7 +287,7 @@ class HubUserModel {
       password: (map['password'] ?? '').toString(),
       address: (map['address'] ?? '').toString(),
       entryCategory: entryCat,
-      roleTitle: (map['roleTitle'] ?? (bidder ? 'मिस्त्री' : 'मालिक')).toString(),
+      roleTitle: (map['roleTitle'] ?? (bidder ? 'काम करने वाला' : 'मालिक')).toString(),
       name: (map['name'] ?? '').toString(),
       canBid: bidder,
       dueCommission: due,
@@ -323,7 +304,6 @@ class WorkPostModel {
   final String customerPhone;
   final String customerName;
   final String customerAddress;
-  final String category;
   final String title;
   final String description;
   final String budgetHint;
@@ -341,7 +321,6 @@ class WorkPostModel {
     required this.customerPhone,
     required this.customerName,
     required this.customerAddress,
-    required this.category,
     required this.title,
     required this.description,
     required this.budgetHint,
@@ -362,7 +341,6 @@ class WorkPostModel {
       'customerPhone': customerPhone,
       'customerName': customerName,
       'customerAddress': customerAddress,
-      'category': category,
       'title': title,
       'description': description,
       'budgetHint': budgetHint,
@@ -402,7 +380,6 @@ class WorkPostModel {
       customerPhone: _normalizePhoneKey((map['customerPhone'] ?? '').toString()),
       customerName: (map['customerName'] ?? 'ग्राहक').toString(),
       customerAddress: (map['customerAddress'] ?? '').toString(),
-      category: (map['category'] ?? 'अन्य काम').toString(),
       title: (map['title'] ?? 'काम').toString(),
       description: (map['description'] ?? '').toString(),
       budgetHint: (map['budgetHint'] ?? '').toString(),
@@ -461,8 +438,8 @@ class BidOfferModel {
     return BidOfferModel(
       id: id,
       bidderPhone: _normalizePhoneKey((map['bidderPhone'] ?? '').toString()),
-      bidderName: (map['bidderName'] ?? 'सर्विस वाला').toString(),
-      bidderRole: (map['bidderRole'] ?? 'मिस्त्री').toString(),
+      bidderName: (map['bidderName'] ?? 'काम करने वाला').toString(),
+      bidderRole: (map['bidderRole'] ?? 'काम करने वाला').toString(),
       bidAmount: (map['bidAmount'] is num)
           ? (map['bidAmount'] as num).toDouble()
           : double.tryParse(map['bidAmount']?.toString() ?? '0') ?? 0,
@@ -486,7 +463,6 @@ Future<void> _openWhatsAppContact(BuildContext context, String phone) async {
   }
 }
 
-/// ऐप खुलते ही: जिसकी ID बनी हुई है, वह सीधे डैशबोर्ड पर जाएगा (कोई टैब नहीं दिखेगा)
 class EntryGateScreen extends StatefulWidget {
   const EntryGateScreen({super.key});
 
@@ -560,7 +536,6 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
   }
 }
 
-/// नए यूज़र के लिए शुरुआत में सिर्फ़ 2 टैब: "तुमको काम करना है" और "काम कराना है"
 class InitialTwoTabsScreen extends StatelessWidget {
   const InitialTwoTabsScreen({super.key});
 
@@ -662,7 +637,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
                 context: context,
                 tabType: kTabDoWork,
                 title: 'तुमको काम करना है',
-                subtitle: 'मिस्त्री, लेबर, ठेकेदार, प्लंबर — काम देखें और बिड लगाएं',
+                subtitle: 'काम देखें और अपनी बिड लगाएं',
                 icon: Icons.construction_rounded,
                 color: const Color(0xFF1E3A8A),
               ),
@@ -671,7 +646,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
                 context: context,
                 tabType: kTabGetWorkDone,
                 title: 'काम कराना है',
-                subtitle: 'ग्राहक / मालिक — काम डालें और आई हुई बिड कन्फ़र्म करें',
+                subtitle: 'काम डालें और आई हुई बिड कन्फ़र्म करें',
                 icon: Icons.add_task_rounded,
                 color: const Color(0xFF059669),
               ),
@@ -697,7 +672,6 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   final TextEditingController _addressCtrl = TextEditingController();
   final TextEditingController _nameCtrl = TextEditingController();
 
-  String _roleTitle = 'मिस्त्री';
   bool _obscure = true;
   bool _saving = false;
 
@@ -758,7 +732,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
         password: pass,
         address: addr,
         entryCategory: widget.selectedTab,
-        roleTitle: canBid ? _roleTitle : 'मालिक (ग्राहक)',
+        roleTitle: canBid ? 'काम करने वाला' : 'मालिक',
         name: finalName,
         canBid: canBid,
         dueCommission: existingDue,
@@ -794,8 +768,6 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool canBid = widget.selectedTab == kTabDoWork;
-
     return Scaffold(
       appBar: AppBar(
         title: Text('${_tabTitle(widget.selectedTab)} — ID बनाएं'),
@@ -855,27 +827,6 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
                   border: OutlineInputBorder(),
                 ),
               ),
-              if (canBid) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: _roleTitle,
-                  decoration: const InputDecoration(
-                    labelText: 'आपका काम (मिस्त्री / लेबर / ठेकेदार / प्लंबर)',
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'मिस्त्री', child: Text('मिस्त्री')),
-                    DropdownMenuItem(value: 'लेबर', child: Text('लेबर')),
-                    DropdownMenuItem(value: 'ठेकेदार', child: Text('ठेकेदार')),
-                    DropdownMenuItem(value: 'प्लंबर', child: Text('प्लंबर')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _roleTitle = v);
-                  },
-                ),
-              ],
               const SizedBox(height: 20),
               ElevatedButton(
                 onPressed: _saving ? null : _saveIdAndOpenDashboard,
@@ -924,7 +875,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
       FirebaseDatabase.instance.ref().child('app_commission_config');
   final TextEditingController _searchCtrl = TextEditingController();
 
-  String _selectedCat = 'सभी';
   String _search = '';
   double _commissionPercent = 10.0;
 
@@ -991,6 +941,17 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (_) => DueAccountsSheet(usersRef: _usersRef),
+    );
+  }
+
+  Future<void> _switchOrLogoutId() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('bid_hub_phone');
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const InitialTwoTabsScreen()),
+      (_) => false,
     );
   }
 
@@ -1061,6 +1022,12 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                 icon: const Icon(Icons.percent_rounded,
                     color: Color(0xFF059669)),
               ),
+              IconButton(
+                tooltip: 'दूसरी ID बनाएं / बदलें',
+                onPressed: _switchOrLogoutId,
+                icon: const Icon(Icons.logout_rounded,
+                    color: Color(0xFF1E3A8A)),
+              ),
             ],
           ),
           body: Column(
@@ -1091,13 +1058,12 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                 ),
               Container(
                 color: Colors.white,
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 child: TextField(
                   controller: _searchCtrl,
                   onChanged: (v) => setState(() => _search = v),
                   decoration: InputDecoration(
-                    hintText:
-                        'नाली, गटर, मिस्त्री, लेबर, ठेकेदार या इलाका खोजें...',
+                    hintText: 'काम या इलाका खोजें...',
                     hintStyle: const TextStyle(
                         fontSize: 14, color: Color(0xFF94A3B8)),
                     prefixIcon: const Icon(Icons.search_rounded,
@@ -1121,35 +1087,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                   ),
                 ),
               ),
-              Container(
-                height: 46,
-                color: Colors.white,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                  itemCount: kWorkCategories.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (context, i) {
-                    final cat = kWorkCategories[i];
-                    final active = _selectedCat == cat;
-                    return ChoiceChip(
-                      label: Text(
-                        cat,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color:
-                              active ? Colors.white : const Color(0xFF1E293B),
-                        ),
-                      ),
-                      selected: active,
-                      selectedColor: const Color(0xFF1E3A8A),
-                      backgroundColor: const Color(0xFFF1F5F9),
-                      onSelected: (_) => setState(() => _selectedCat = cat),
-                    );
-                  },
-                ),
-              ),
               const Divider(height: 1),
               Expanded(
                 child: StreamBuilder<DatabaseEvent>(
@@ -1165,15 +1102,13 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       raw.forEach((k, v) {
                         if (v is Map) {
                           final w = WorkPostModel.fromMap(k.toString(), v);
-                          final catOk = _selectedCat == 'सभी' ||
-                              w.category == _selectedCat;
                           final q = _search.trim().toLowerCase();
                           final qOk = q.isEmpty ||
                               w.title.toLowerCase().contains(q) ||
                               w.description.toLowerCase().contains(q) ||
                               w.customerAddress.toLowerCase().contains(q) ||
-                              w.category.toLowerCase().contains(q);
-                          if (catOk && qOk) posts.add(w);
+                              w.customerName.toLowerCase().contains(q);
+                          if (qOk) posts.add(w);
                         }
                       });
                     }
@@ -1197,7 +1132,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                               ),
                               const SizedBox(height: 6),
                               const Text(
-                                'नाली खुदवानी हो, गटर साफ करवाना हो या कोई और काम — नीचे "+ काम डालें" दबाएं।',
+                                'काम डालना हो तो नीचे "+ काम डालें" दबाएं।',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(color: Color(0xFF64748B)),
                               ),
@@ -1317,7 +1252,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                             ),
                                             const SizedBox(height: 2),
                                             Text(
-                                              '${post.category} • ${post.photoList.length} फ़ोटो • ${post.customerAddress}',
+                                              'काम वाला: ${post.customerName} • ${post.photoList.length} फ़ोटो • ${post.customerAddress}',
                                               style: const TextStyle(
                                                   fontSize: 12,
                                                   color: Color(0xFF475569)),
@@ -1503,7 +1438,7 @@ class DueAccountsSheet extends StatelessWidget {
                               : Colors.white,
                           child: ListTile(
                             title: Text(
-                              '${u.name} (${u.roleTitle})',
+                              u.name,
                               style:
                                   const TextStyle(fontWeight: FontWeight.w800),
                             ),
@@ -1589,7 +1524,6 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
   final TextEditingController _budgetCtrl = TextEditingController();
   late final TextEditingController _addrCtrl;
 
-  String _category = 'नाली / गटर';
   final List<String> _photos = [];
   bool _saving = false;
 
@@ -1622,7 +1556,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
     if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('कृपया काम लिखें (जैसे: नाली खुदवानी या गटर साफ करवाना)।'),
+          content: Text('कृपया काम लिखें।'),
           backgroundColor: Colors.red,
         ),
       );
@@ -1639,7 +1573,6 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
         customerAddress: _addrCtrl.text.trim().isEmpty
             ? widget.currentUser.address
             : _addrCtrl.text.trim(),
-        category: _category,
         title: title,
         description: _descCtrl.text.trim(),
         budgetHint: _budgetCtrl.text.trim(),
@@ -1776,24 +1709,10 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
               ),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              value: _category,
-              decoration: const InputDecoration(
-                labelText: 'काम की कैटेगरी',
-                border: OutlineInputBorder(),
-              ),
-              items: kSelectableWorkTypes
-                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _category = v);
-              },
-            ),
-            const SizedBox(height: 10),
             TextField(
               controller: _titleCtrl,
               decoration: const InputDecoration(
-                labelText: 'काम क्या है? * (जैसे: नाली खुदवानी, गटर साफ करवाना)',
+                labelText: 'काम क्या है? *',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -1802,7 +1721,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
               controller: _descCtrl,
               maxLines: 2,
               decoration: const InputDecoration(
-                labelText: 'काम की लंबाई/गहराई या ज़रूरी जानकारी',
+                labelText: 'काम की जानकारी',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -1972,8 +1891,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
           children: [
             Text('काम: ${currentWork.title}'),
             Text('बिड अमाउंट: ₹${chosenBid.bidAmount.toStringAsFixed(0)}'),
-            Text(
-                'सर्विस वाला: ${chosenBid.bidderName} (${chosenBid.bidderRole})'),
+            Text('काम करने वाला: ${chosenBid.bidderName}'),
             const SizedBox(height: 8),
             Text(
               'ऐप कमीशन (${pct.toStringAsFixed(0)}%): -₹${commissionAmt.toStringAsFixed(0)} (${chosenBid.bidderName} की ID पर माइनस होगा)',
@@ -2068,7 +1986,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${work.category} • मालिक: ${work.customerName} • पता: ${work.customerAddress}',
+                      'काम वाला: ${work.customerName} • पता: ${work.customerAddress}',
                       style: const TextStyle(
                           fontSize: 12, color: Color(0xFF475569)),
                     ),
@@ -2145,7 +2063,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                                 'ID पर कमीशन माइनस: -₹${work.commissionAmount.toStringAsFixed(0)} (${work.commissionPercent.toStringAsFixed(0)}%)'),
                             const SizedBox(height: 6),
                             Text('ग्राहक/मालिक नंबर: ${work.customerPhone}'),
-                            Text('सर्विस वाला नंबर: ${work.finalBidderPhone}'),
+                            Text('काम करने वाले का नंबर: ${work.finalBidderPhone}'),
                             const SizedBox(height: 6),
                             if (work.finalBidderPhone.isNotEmpty &&
                                 _normalizePhoneKey(work.finalBidderPhone) !=
@@ -2158,8 +2076,8 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                                 onPressed: () => _openWhatsAppContact(
                                     context, work.finalBidderPhone),
                                 icon: const Icon(Icons.chat_rounded, size: 18),
-                                label:
-                                    const Text('सर्विस वाले को WhatsApp करें'),
+                                label: const Text(
+                                    'काम करने वाले को WhatsApp करें'),
                               ),
                             if (work.customerPhone.isNotEmpty &&
                                 _normalizePhoneKey(work.customerPhone) !=
@@ -2321,13 +2239,9 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                               style: const TextStyle(
                                   fontWeight: FontWeight.w800, fontSize: 15),
                             ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('कैटेगरी: ${bid.bidderRole}'),
-                                if (bid.note.isNotEmpty) Text('नोट: ${bid.note}'),
-                              ],
-                            ),
+                            subtitle: bid.note.isNotEmpty
+                                ? Text('नोट: ${bid.note}')
+                                : null,
                             trailing: isConfirmedBid
                                 ? const Icon(Icons.check_circle_rounded,
                                     color: Color(0xFF059669))
