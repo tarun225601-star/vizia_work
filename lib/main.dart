@@ -30,9 +30,9 @@ const List<String> kSelectableWorkTypes = [
   'अन्य काम',
 ];
 
-const String kEntryWorker = 'SERVICE_WORKER';
-const String kEntryContractor = 'CONTRACTOR';
-const String kEntryCustomer = 'CUSTOMER_WORK';
+/// शुरुआत के 2 मुख्य टैब
+const String kTabDoWork = 'DO_WORK'; // तुमको काम करना है
+const String kTabGetWorkDone = 'GET_WORK_DONE'; // काम कराना है
 
 const double kBlockThresholdAmount = 1.0;
 
@@ -99,7 +99,6 @@ Uint8List? _decodeBase64Image(String raw) {
   }
 }
 
-/// गैलरी से एक साथ कई फ़ोटो (3-5 या अधिक) Base64 में चुनने के लिए
 Future<List<String>> _pickMultipleImagesAsBase64() async {
   final ImagePicker picker = ImagePicker();
   final List<XFile> pickedList = await picker.pickMultiImage(
@@ -140,7 +139,6 @@ Widget _buildBase64Thumb({
   );
 }
 
-/// किसी भी फ़ोटो को ज़ूम इन / ज़ूम आउट करके देखने वाला फुल-स्क्रीन व्यूअर
 void _openZoomablePhotosViewer({
   required BuildContext context,
   required List<String> photos,
@@ -250,16 +248,8 @@ String _normalizePhoneKey(String rawPhone) {
   return digits;
 }
 
-String _entryCategoryLabel(String entryType) {
-  switch (entryType) {
-    case kEntryWorker:
-      return 'कारीगर / सर्विस वाला';
-    case kEntryContractor:
-      return 'ठेकेदार';
-    case kEntryCustomer:
-    default:
-      return 'ग्राहक / काम डलवाएं';
-  }
+String _tabTitle(String tabType) {
+  return tabType == kTabDoWork ? 'तुमको काम करना है' : 'काम कराना है';
 }
 
 class HubUserModel {
@@ -303,12 +293,8 @@ class HubUserModel {
   }
 
   factory HubUserModel.fromMap(String key, Map<dynamic, dynamic> map) {
-    final String entryCat = (map['entryCategory'] ?? kEntryCustomer).toString();
-    final bool bidder = map['canBid'] == true ||
-        entryCat == kEntryWorker ||
-        entryCat == kEntryContractor;
-    final String defaultRole =
-        entryCat == kEntryContractor ? 'ठेकेदार' : 'मिस्त्री';
+    final String entryCat = (map['entryCategory'] ?? kTabGetWorkDone).toString();
+    final bool bidder = map['canBid'] == true || entryCat == kTabDoWork;
     final double due = (map['dueCommission'] is num)
         ? (map['dueCommission'] as num).toDouble()
         : double.tryParse(map['dueCommission']?.toString() ?? '0') ?? 0;
@@ -320,7 +306,7 @@ class HubUserModel {
       password: (map['password'] ?? '').toString(),
       address: (map['address'] ?? '').toString(),
       entryCategory: entryCat,
-      roleTitle: (map['roleTitle'] ?? defaultRole).toString(),
+      roleTitle: (map['roleTitle'] ?? (bidder ? 'मिस्त्री' : 'मालिक')).toString(),
       name: (map['name'] ?? '').toString(),
       canBid: bidder,
       dueCommission: due,
@@ -500,6 +486,7 @@ Future<void> _openWhatsAppContact(BuildContext context, String phone) async {
   }
 }
 
+/// ऐप खुलते ही: जिसकी ID बनी हुई है, वह सीधे डैशबोर्ड पर जाएगा (कोई टैब नहीं दिखेगा)
 class EntryGateScreen extends StatefulWidget {
   const EntryGateScreen({super.key});
 
@@ -515,7 +502,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
   }
 
   Future<void> _checkUser() async {
-    await Future.delayed(const Duration(milliseconds: 350));
+    await Future.delayed(const Duration(milliseconds: 250));
     final prefs = await SharedPreferences.getInstance();
     final phone = _normalizePhoneKey(prefs.getString('bid_hub_phone') ?? '');
     if (!mounted) return;
@@ -542,7 +529,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
 
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => const InitialThreeCategoriesScreen()),
+      MaterialPageRoute(builder: (_) => const InitialTwoTabsScreen()),
     );
   }
 
@@ -573,21 +560,22 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
   }
 }
 
-class InitialThreeCategoriesScreen extends StatelessWidget {
-  const InitialThreeCategoriesScreen({super.key});
+/// नए यूज़र के लिए शुरुआत में सिर्फ़ 2 टैब: "तुमको काम करना है" और "काम कराना है"
+class InitialTwoTabsScreen extends StatelessWidget {
+  const InitialTwoTabsScreen({super.key});
 
-  void _openDetailsForm(BuildContext context, String category) {
+  void _openCreateIdForm(BuildContext context, String tabType) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => DetailsLoginScreen(entryCategory: category),
+        builder: (_) => CreateIdScreen(selectedTab: tabType),
       ),
     );
   }
 
-  Widget _tile({
+  Widget _tabCard({
     required BuildContext context,
-    required String type,
+    required String tabType,
     required String title,
     required String subtitle,
     required IconData icon,
@@ -595,29 +583,29 @@ class InitialThreeCategoriesScreen extends StatelessWidget {
   }) {
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(20),
       elevation: 2,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => _openDetailsForm(context, type),
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => _openCreateIdForm(context, tabType),
         child: Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: color.withOpacity(0.35), width: 1.5),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: color.withOpacity(0.4), width: 1.5),
           ),
           child: Row(
             children: [
               Container(
-                width: 54,
-                height: 54,
+                width: 60,
+                height: 60,
                 decoration: BoxDecoration(
                   color: color.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
                 ),
-                child: Icon(icon, size: 30, color: color),
+                child: Icon(icon, size: 34, color: color),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -625,12 +613,12 @@ class InitialThreeCategoriesScreen extends StatelessWidget {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 18,
+                        fontSize: 20,
                         fontWeight: FontWeight.w900,
                         color: Color(0xFF0F172A),
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     Text(
                       subtitle,
                       style: const TextStyle(
@@ -641,7 +629,7 @@ class InitialThreeCategoriesScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.arrow_forward_ios_rounded, size: 18, color: color),
+              Icon(Icons.arrow_forward_ios_rounded, size: 20, color: color),
             ],
           ),
         ),
@@ -652,46 +640,38 @@ class InitialThreeCategoriesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('कैटेगरी चुनें')),
+      appBar: AppBar(title: const Text(kAppBrandName)),
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const SizedBox(height: 8),
               const Text(
-                'कैटेगरी चुनें',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+                'शुरुआत करने के लिए चुनें',
+                style: TextStyle(fontSize: 23, fontWeight: FontWeight.w900),
               ),
               const SizedBox(height: 6),
               const Text(
-                'पहले कैटेगरी चुनें, फिर मोबाइल नंबर, पासवर्ड और एड्रेस भरकर अंदर जाएं।',
+                'अपना टैब खोलकर ID बनाएं। एक बार ID बनने के बाद ऐप सीधे डैशबोर्ड पर खुलेगा।',
                 style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
               ),
-              const SizedBox(height: 20),
-              _tile(
+              const SizedBox(height: 24),
+              _tabCard(
                 context: context,
-                type: kEntryWorker,
-                title: 'कारीगर / सर्विस वाला',
-                subtitle: 'मिस्त्री, लेबर, प्लंबर आदि — फ़ोटो ज़ूम देखें और बिड लगाएं',
+                tabType: kTabDoWork,
+                title: 'तुमको काम करना है',
+                subtitle: 'मिस्त्री, लेबर, ठेकेदार, प्लंबर — काम देखें और बिड लगाएं',
                 icon: Icons.construction_rounded,
                 color: const Color(0xFF1E3A8A),
               ),
-              const SizedBox(height: 14),
-              _tile(
+              const SizedBox(height: 18),
+              _tabCard(
                 context: context,
-                type: kEntryContractor,
-                title: 'ठेकेदार',
-                subtitle: 'ठेकेदार — फ़ोटो ज़ूम देखें और काम पर बिड लगाएं',
-                icon: Icons.engineering_rounded,
-                color: const Color(0xFFD97706),
-              ),
-              const SizedBox(height: 14),
-              _tile(
-                context: context,
-                type: kEntryCustomer,
-                title: 'ग्राहक / मालिक (काम डलवाएं)',
-                subtitle: '3–5 फ़ोटो के साथ काम डालें और बिड कन्फ़र्म करें',
+                tabType: kTabGetWorkDone,
+                title: 'काम कराना है',
+                subtitle: 'ग्राहक / मालिक — काम डालें और आई हुई बिड कन्फ़र्म करें',
                 icon: Icons.add_task_rounded,
                 color: const Color(0xFF059669),
               ),
@@ -703,15 +683,15 @@ class InitialThreeCategoriesScreen extends StatelessWidget {
   }
 }
 
-class DetailsLoginScreen extends StatefulWidget {
-  final String entryCategory;
-  const DetailsLoginScreen({super.key, required this.entryCategory});
+class CreateIdScreen extends StatefulWidget {
+  final String selectedTab;
+  const CreateIdScreen({super.key, required this.selectedTab});
 
   @override
-  State<DetailsLoginScreen> createState() => _DetailsLoginScreenState();
+  State<CreateIdScreen> createState() => _CreateIdScreenState();
 }
 
-class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
+class _CreateIdScreenState extends State<CreateIdScreen> {
   final TextEditingController _phoneCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
   final TextEditingController _addressCtrl = TextEditingController();
@@ -722,13 +702,6 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
   bool _saving = false;
 
   @override
-  void initState() {
-    super.initState();
-    _roleTitle =
-        widget.entryCategory == kEntryContractor ? 'ठेकेदार' : 'मिस्त्री';
-  }
-
-  @override
   void dispose() {
     _phoneCtrl.dispose();
     _passCtrl.dispose();
@@ -737,7 +710,7 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
     super.dispose();
   }
 
-  Future<void> _continueToApp() async {
+  Future<void> _saveIdAndOpenDashboard() async {
     final String phoneKey = _normalizePhoneKey(_phoneCtrl.text.trim());
     final String pass = _passCtrl.text;
     final String addr = _addressCtrl.text.trim();
@@ -776,17 +749,15 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
         existingBlocked = existing.isBlocked;
       }
 
-      final bool canBid = widget.entryCategory == kEntryWorker ||
-          widget.entryCategory == kEntryContractor;
-      final String finalName = name.isNotEmpty
-          ? name
-          : '${_entryCategoryLabel(widget.entryCategory)} ($phoneKey)';
+      final bool canBid = widget.selectedTab == kTabDoWork;
+      final String finalName =
+          name.isNotEmpty ? name : '${_tabTitle(widget.selectedTab)} ($phoneKey)';
 
       final profile = HubUserModel(
         phone: phoneKey,
         password: pass,
         address: addr,
-        entryCategory: widget.entryCategory,
+        entryCategory: widget.selectedTab,
         roleTitle: canBid ? _roleTitle : 'मालिक (ग्राहक)',
         name: finalName,
         canBid: canBid,
@@ -823,12 +794,11 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool canBid = widget.entryCategory == kEntryWorker ||
-        widget.entryCategory == kEntryContractor;
+    final bool canBid = widget.selectedTab == kTabDoWork;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('${_entryCategoryLabel(widget.entryCategory)} — विवरण'),
+        title: Text('${_tabTitle(widget.selectedTab)} — ID बनाएं'),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -908,7 +878,7 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
               ],
               const SizedBox(height: 20),
               ElevatedButton(
-                onPressed: _saving ? null : _continueToApp,
+                onPressed: _saving ? null : _saveIdAndOpenDashboard,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF1E3A8A),
                   foregroundColor: Colors.white,
@@ -924,7 +894,7 @@ class _DetailsLoginScreenState extends State<DetailsLoginScreen> {
                         ),
                       )
                     : const Text(
-                        'आगे बढ़ें',
+                        'ID बनाएं और डैशबोर्ड खोलें',
                         style: TextStyle(
                             fontSize: 16, fontWeight: FontWeight.bold),
                       ),
@@ -1046,17 +1016,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     );
   }
 
-  Future<void> _resetUser() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('bid_hub_phone');
-    if (!mounted) return;
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const InitialThreeCategoriesScreen()),
-      (_) => false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<DatabaseEvent>(
@@ -1101,12 +1060,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                 onPressed: _setCommissionDialog,
                 icon: const Icon(Icons.percent_rounded,
                     color: Color(0xFF059669)),
-              ),
-              IconButton(
-                tooltip: 'कैटेगरी बदलें',
-                onPressed: _resetUser,
-                icon: const Icon(Icons.switch_account_rounded,
-                    color: Color(0xFF1E3A8A)),
               ),
             ],
           ),
@@ -1533,7 +1486,7 @@ class DueAccountsSheet extends StatelessWidget {
 
                     if (providers.isEmpty) {
                       return const Center(
-                        child: Text('अभी कोई सर्विस/ठेकेदार ID नहीं बनी है।'),
+                        child: Text('अभी कोई काम करने वाली ID नहीं बनी है।'),
                       );
                     }
 
@@ -1614,7 +1567,6 @@ class DueAccountsSheet extends StatelessWidget {
   }
 }
 
-/// काम डालने का फॉर्म — 3 से 5 (या अधिक) फ़ोटो जोड़ने की सुविधा के साथ
 class PostWorkSheet extends StatefulWidget {
   final DatabaseReference worksRef;
   final HubUserModel currentUser;
@@ -1739,8 +1691,6 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
               ],
             ),
             const SizedBox(height: 10),
-
-            /// कई फ़ोटो जोड़ने और ज़ूम/हटाने की पट्टी
             SizedBox(
               height: 92,
               child: ListView.separated(
@@ -1825,7 +1775,6 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
                 },
               ),
             ),
-
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               value: _category,
@@ -2128,8 +2077,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                       Text(work.description,
                           style: const TextStyle(fontSize: 14)),
                     ],
-
-                    /// काम की सारी फ़ोटो — टैप करके ज़ूम इन / ज़ूम आउट करें
                     if (work.photoList.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -2173,7 +2120,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                         ),
                       ),
                     ],
-
                     if (isFinalized) ...[
                       const SizedBox(height: 10),
                       Container(
@@ -2235,7 +2181,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                   ],
                 ),
               ),
-
               if (!isFinalized && !isOwner)
                 Container(
                   margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -2317,7 +2262,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                     ],
                   ),
                 ),
-
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
                 child: Align(
@@ -2331,7 +2275,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                   ),
                 ),
               ),
-
               Expanded(
                 child: StreamBuilder<DatabaseEvent>(
                   stream: _bidsRef.onValue,
