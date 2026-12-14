@@ -1,6 +1,7 @@
-name: IndoWork
-description: "A new Flutter project connecting local laborers with clients."
+name: tile_and_sanitary_hub
+description: "All-in-One Construction Marketplace for Tiles, Sanitaryware, Chemicals, Fabrication, Maps & Workers."
 publish_to: 'none'
+
 version: 1.0.0+1
 
 environment:
@@ -12,9 +13,10 @@ dependencies:
   cupertino_icons: ^1.0.6
   firebase_core: ^2.27.0
   firebase_database: ^10.4.9
+  firebase_storage: ^11.6.9
   image_picker: ^1.0.7
   url_launcher: ^6.2.2
-  shared_preferences: ^2.2.2  # 👈 यह पैकेज यहाँ जोड़ लें
+  shared_preferences: ^2.2.2
 
 dev_dependencies:
   flutter_test:
@@ -23,5 +25,3 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # assets:
-  #   - assets/
