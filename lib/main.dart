@@ -6,9 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const List<String> kCategories = [
+const List<String> kShopCategories = [
   'सभी',
   'टाइल्स',
   'सैनिटरी',
@@ -17,6 +18,10 @@ const List<String> kCategories = [
   'नक्शा',
   'कारीगर',
 ];
+
+const String kUserTypeShop = 'SHOP_OWNER';
+const String kUserTypeWorker = 'WORKER';
+const String kUserTypeBuyer = 'BUYER';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -64,7 +69,7 @@ class TileAndSanitaryHubApp extends StatelessWidget {
           foregroundColor: Color(0xFF0F172A),
         ),
       ),
-      home: const HubDashboardScreen(),
+      home: const EntryGateScreen(),
     );
   }
 }
@@ -117,8 +122,79 @@ Widget _buildBase64Thumb({
   );
 }
 
+String _cleanPhoneNumber(String rawPhone) {
+  String digits = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.length == 10) {
+    return '91$digits';
+  }
+  return digits;
+}
+
+String _generateUniqueShopId() {
+  final int ms = DateTime.now().millisecondsSinceEpoch;
+  final int randPart = (ms % 900000) + 100000;
+  return 'SHOP-$randPart';
+}
+
+String _userTypeLabel(String type) {
+  switch (type) {
+    case kUserTypeShop:
+      return 'शॉप वाला';
+    case kUserTypeWorker:
+      return 'कारीगर';
+    case kUserTypeBuyer:
+    default:
+      return 'सामान खरीदना है';
+  }
+}
+
+class UserProfileModel {
+  final String phone;
+  final String address;
+  final String userType;
+  final String name;
+  final String password;
+  final int createdAt;
+
+  UserProfileModel({
+    required this.phone,
+    required this.address,
+    required this.userType,
+    required this.name,
+    required this.password,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toMap() {
+    return {
+      'phone': phone,
+      'address': address,
+      'userType': userType,
+      'name': name,
+      'password': password,
+      'createdAt': createdAt,
+    };
+  }
+
+  factory UserProfileModel.fromMap(String key, Map<dynamic, dynamic> map) {
+    return UserProfileModel(
+      phone: key,
+      address: (map['address'] ?? '').toString(),
+      userType: (map['userType'] ?? kUserTypeBuyer).toString(),
+      name: (map['name'] ?? '').toString(),
+      password: (map['password'] ?? '').toString(),
+      createdAt: (map['createdAt'] is int)
+          ? map['createdAt'] as int
+          : int.tryParse(map['createdAt']?.toString() ?? '0') ?? 0,
+    );
+  }
+}
+
 class ShopModel {
   final String id;
+  final String uniqueShopId;
+  final String ownerPhone;
+  final String ownerPassword;
   final String name;
   final String address;
   final String phone;
@@ -128,6 +204,9 @@ class ShopModel {
 
   ShopModel({
     required this.id,
+    required this.uniqueShopId,
+    required this.ownerPhone,
+    required this.ownerPassword,
     required this.name,
     required this.address,
     required this.phone,
@@ -138,6 +217,9 @@ class ShopModel {
 
   Map<String, dynamic> toMap() {
     return {
+      'uniqueShopId': uniqueShopId,
+      'ownerPhone': ownerPhone,
+      'ownerPassword': ownerPassword,
       'name': name,
       'address': address,
       'phone': phone,
@@ -164,6 +246,9 @@ class ShopModel {
 
     return ShopModel(
       id: id,
+      uniqueShopId: (map['uniqueShopId'] ?? id).toString(),
+      ownerPhone: (map['ownerPhone'] ?? map['phone'] ?? '').toString(),
+      ownerPassword: (map['ownerPassword'] ?? '').toString(),
       name: (map['name'] ?? 'दुकान').toString(),
       address: (map['address'] ?? '').toString(),
       phone: (map['phone'] ?? '').toString(),
@@ -214,14 +299,6 @@ class ShopItemModel {
   }
 }
 
-String _cleanPhoneNumber(String rawPhone) {
-  String digits = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
-  if (digits.length == 10) {
-    return '91$digits';
-  }
-  return digits;
-}
-
 Future<void> _sendWhatsAppOrder({
   required BuildContext context,
   required ShopModel shop,
@@ -256,6 +333,7 @@ Future<void> _sendWhatsAppOrder({
   final String message = '''
 नमस्ते *${shop.name}* (${shop.address}),
 मुझे *Tile and Sanitary Hub* के माध्यम से ऑर्डर/जानकारी चाहिए:
+• दुकान ID: *${shop.uniqueShopId}*
 • ऑर्डर ID: *$orderId*
 • $itemLine$detailLine$noteLine$hasPhotoLine
 '''.trim();
@@ -276,8 +354,387 @@ Future<void> _sendWhatsAppOrder({
   }
 }
 
+class EntryGateScreen extends StatefulWidget {
+  const EntryGateScreen({super.key});
+
+  @override
+  State<EntryGateScreen> createState() => _EntryGateScreenState();
+}
+
+class _EntryGateScreenState extends State<EntryGateScreen> {
+  @override
+  void initState() {
+    super.initState();
+    _checkSession();
+  }
+
+  Future<void> _checkSession() async {
+    await Future.delayed(const Duration(milliseconds: 600));
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final String? phone = prefs.getString('active_user_phone');
+
+    if (!mounted) return;
+
+    if (phone != null && phone.isNotEmpty) {
+      final snap = await FirebaseDatabase.instance
+          .ref()
+          .child('hub_users')
+          .child(phone)
+          .get();
+      if (!mounted) return;
+      if (snap.exists && snap.value is Map) {
+        final profile =
+            UserProfileModel.fromMap(phone, snap.value as Map<dynamic, dynamic>);
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => HubDashboardScreen(currentUser: profile),
+          ),
+        );
+        return;
+      }
+    }
+
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const OnboardingSetupScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: Color(0xFF1E3A8A),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.storefront_rounded, size: 64, color: Colors.white),
+            SizedBox(height: 14),
+            Text(
+              'Tile and Sanitary Hub',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 24,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            SizedBox(height: 20),
+            CircularProgressIndicator(color: Colors.white),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class OnboardingSetupScreen extends StatefulWidget {
+  const OnboardingSetupScreen({super.key});
+
+  @override
+  State<OnboardingSetupScreen> createState() => _OnboardingSetupScreenState();
+}
+
+class _OnboardingSetupScreenState extends State<OnboardingSetupScreen> {
+  final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _addressController = TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _confirmPasswordController = TextEditingController();
+
+  String _selectedType = kUserTypeBuyer;
+  bool _obscurePass = true;
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _phoneController.dispose();
+    _addressController.dispose();
+    _nameController.dispose();
+    _passwordController.dispose();
+    _confirmPasswordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveProfileAndEnterDashboard() async {
+    final String rawPhone = _phoneController.text.trim();
+    final String cleanKey = rawPhone.replaceAll(RegExp(r'[^0-9]'), '');
+    final String address = _addressController.text.trim();
+    final String name = _nameController.text.trim();
+    final String pass = _passwordController.text;
+    final String confirmPass = _confirmPasswordController.text;
+
+    if (cleanKey.length < 10) {
+      _showError('कृपया सही 10-अंकों का मोबाइल नंबर डालें।');
+      return;
+    }
+    if (address.isEmpty) {
+      _showError('कृपया अपना पूरा एड्रेस डालें।');
+      return;
+    }
+    if (name.isEmpty) {
+      _showError('कृपया अपना नाम डालें।');
+      return;
+    }
+    if (pass.length < 4) {
+      _showError('पासवर्ड कम से कम 4 अक्षरों का रखें।');
+      return;
+    }
+    if (pass != confirmPass) {
+      _showError('दोनों पासवर्ड एक जैसे होने चाहिए (डबल पासवर्ड मैच नहीं हुआ)।');
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      final DatabaseReference userRef =
+          FirebaseDatabase.instance.ref().child('hub_users').child(cleanKey);
+
+      final existingSnap = await userRef.get();
+      if (existingSnap.exists && existingSnap.value is Map) {
+        final existing = UserProfileModel.fromMap(
+          cleanKey,
+          existingSnap.value as Map<dynamic, dynamic>,
+        );
+        if (existing.password.isNotEmpty && existing.password != pass) {
+          _showError('इस मोबाइल नंबर की प्रोफाइल पहले से मौजूद है—सही पासवर्ड डालें।');
+          return;
+        }
+      }
+
+      final UserProfileModel profile = UserProfileModel(
+        phone: cleanKey,
+        address: address,
+        userType: _selectedType,
+        name: name,
+        password: pass,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+      );
+
+      await userRef.set(profile.toMap());
+
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setString('active_user_phone', cleanKey);
+
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => HubDashboardScreen(currentUser: profile),
+        ),
+      );
+    } catch (e) {
+      _showError('प्रोफाइल सेव नहीं हो सकी: $e');
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  void _showError(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: Colors.red),
+    );
+  }
+
+  Widget _buildTypeCard({
+    required String typeValue,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+  }) {
+    final bool selected = _selectedType == typeValue;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _selectedType = typeValue),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xFFEFF6FF) : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? const Color(0xFF1E3A8A) : const Color(0xFFCBD5E1),
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Column(
+            children: [
+              Icon(
+                icon,
+                color: selected ? const Color(0xFF1E3A8A) : const Color(0xFF64748B),
+                size: 26,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: selected ? const Color(0xFF1E3A8A) : const Color(0xFF0F172A),
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('प्रोफाइल व टाइप चुनें'),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Tile and Sanitary Hub में आपका स्वागत है',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'पहले मोबाइल नंबर व एड्रेस डालें, फिर अपना टाइप चुनकर डबल पासवर्ड से प्रोफाइल सेव करें।',
+                style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _phoneController,
+                keyboardType: TextInputType.phone,
+                maxLength: 10,
+                decoration: const InputDecoration(
+                  labelText: 'मोबाइल नंबर *',
+                  prefixText: '+91 ',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _addressController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'पूरा एड्रेस / इलाका *',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'आपको क्या करना है? (कैटेगरी चुनें)',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  _buildTypeCard(
+                    typeValue: kUserTypeShop,
+                    title: 'शॉप वाला',
+                    subtitle: 'दुकान/आइटम जोड़ें',
+                    icon: Icons.storefront_rounded,
+                  ),
+                  const SizedBox(width: 8),
+                  _buildTypeCard(
+                    typeValue: kUserTypeWorker,
+                    title: 'कारीगर',
+                    subtitle: 'मिस्त्री/काम/सेवा',
+                    icon: Icons.engineering_rounded,
+                  ),
+                  const SizedBox(width: 8),
+                  _buildTypeCard(
+                    typeValue: kUserTypeBuyer,
+                    title: 'सामान खरीदना है',
+                    subtitle: 'ऑर्डर/रेट देखें',
+                    icon: Icons.shopping_bag_rounded,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _nameController,
+                decoration: const InputDecoration(
+                  labelText: 'आपका नाम / फर्म का नाम *',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _passwordController,
+                obscureText: _obscurePass,
+                decoration: InputDecoration(
+                  labelText: 'पासवर्ड बनाएं *',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePass ? Icons.visibility_off : Icons.visibility,
+                    ),
+                    onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _confirmPasswordController,
+                obscureText: _obscurePass,
+                decoration: const InputDecoration(
+                  labelText: 'पासवर्ड दोबारा डालें (Confirm Password) *',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 18),
+              ElevatedButton(
+                onPressed: _isSaving ? null : _saveProfileAndEnterDashboard,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E3A8A),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                ),
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2.5,
+                        ),
+                      )
+                    : const Text(
+                        'प्रोफाइल सेव करें और मेन डैशबोर्ड पर जाएं',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class HubDashboardScreen extends StatefulWidget {
-  const HubDashboardScreen({super.key});
+  final UserProfileModel currentUser;
+  const HubDashboardScreen({super.key, required this.currentUser});
 
   @override
   State<HubDashboardScreen> createState() => _HubDashboardScreenState();
@@ -306,45 +763,113 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
           shop.name.toLowerCase().contains(q) ||
           shop.address.toLowerCase().contains(q) ||
           shop.phone.toLowerCase().contains(q) ||
+          shop.uniqueShopId.toLowerCase().contains(q) ||
           shop.categories.any((c) => c.toLowerCase().contains(q));
       return matchesCategory && matchesSearch;
     }).toList();
   }
 
-  Future<void> _deleteShop(ShopModel shop) async {
-    final bool? confirm = await showDialog<bool>(
+  Future<bool> _verifyShopPasswordDialog(
+    ShopModel shop, {
+    required String actionTitle,
+  }) async {
+    if (shop.ownerPassword.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('इस दुकान का पासवर्ड सेट नहीं है।'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return false;
+    }
+
+    final TextEditingController passCtrl = TextEditingController();
+    bool verified = false;
+
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('दुकान हटाएं'),
-        content: Text('क्या आप "${shop.name}" को सूची से हटाना चाहते हैं?'),
+        title: Text('$actionTitle (${shop.uniqueShopId})'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('केवल दुकान मालिक ही "${shop.name}" को $actionTitle कर सकता है।'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'दुकान का पासवर्ड डालें',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('रद्द करें'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('डिलीट करें', style: TextStyle(color: Colors.white)),
+            onPressed: () {
+              if (passCtrl.text == shop.ownerPassword) {
+                verified = true;
+                Navigator.pop(ctx);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('गलत पासवर्ड! आप यह दुकान नहीं बदल सकते।'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
+            },
+            child: const Text('कन्फ़र्म करें'),
           ),
         ],
       ),
     );
 
-    if (confirm == true) {
-      try {
-        await _shopsRef.child(shop.id).remove();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('${shop.name} हटा दी गई।')),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('हटाने में एरर: $e'), backgroundColor: Colors.red),
-          );
-        }
+    passCtrl.dispose();
+    return verified;
+  }
+
+  Future<void> _editShopWithPassword(ShopModel shop) async {
+    final bool ok = await _verifyShopPasswordDialog(shop, actionTitle: 'एडिट');
+    if (!ok || !mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => ShopFormSheet(
+        shopsRef: _shopsRef,
+        currentUser: widget.currentUser,
+        existingShop: shop,
+      ),
+    );
+  }
+
+  Future<void> _deleteShopWithPassword(ShopModel shop) async {
+    final bool ok = await _verifyShopPasswordDialog(shop, actionTitle: 'डिलीट');
+    if (!ok || !mounted) return;
+
+    try {
+      await _shopsRef.child(shop.id).remove();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${shop.name} (${shop.uniqueShopId}) हटा दी गई।')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('हटाने में एरर: $e'), backgroundColor: Colors.red),
+        );
       }
     }
   }
@@ -357,7 +882,20 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => AddShopSheet(shopsRef: _shopsRef),
+      builder: (_) => ShopFormSheet(
+        shopsRef: _shopsRef,
+        currentUser: widget.currentUser,
+      ),
+    );
+  }
+
+  Future<void> _switchOrResetProfile() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove('active_user_phone');
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const OnboardingSetupScreen()),
     );
   }
 
@@ -365,24 +903,24 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
+            const Text(
               'Tile and Sanitary Hub',
               style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
             ),
             Text(
-              'Tiles • Sanitary • Chemicals • Gate-Grill • Maps • Workers',
-              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+              '${widget.currentUser.name} • ${_userTypeLabel(widget.currentUser.userType)}',
+              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
             ),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: 'नई दुकान जोड़ें',
-            onPressed: _openAddShopSheet,
-            icon: const Icon(Icons.add_business_rounded, color: Color(0xFF1E3A8A)),
+            tooltip: 'प्रोफाइल / टाइप बदलें',
+            onPressed: _switchOrResetProfile,
+            icon: const Icon(Icons.switch_account_rounded, color: Color(0xFF1E3A8A)),
           ),
         ],
       ),
@@ -395,7 +933,7 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
               controller: _searchController,
               onChanged: (val) => setState(() => _searchQuery = val),
               decoration: InputDecoration(
-                hintText: 'दुकान, टाइल, सैनिटरी, केमिकल या इलाका खोजें...',
+                hintText: 'दुकान, ID, टाइल, सैनिटरी या इलाका खोजें...',
                 hintStyle: const TextStyle(fontSize: 14, color: Color(0xFF94A3B8)),
                 prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF1E3A8A)),
                 suffixIcon: _searchQuery.isNotEmpty
@@ -423,10 +961,10 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              itemCount: kCategories.length,
+              itemCount: kShopCategories.length,
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
-                final String cat = kCategories[index];
+                final String cat = kShopCategories[index];
                 final bool isSelected = _selectedCategory == cat;
                 return ChoiceChip(
                   label: Text(
@@ -451,13 +989,10 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Text(
-                        'डेटाबेस एरर: ${snapshot.error}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.red),
-                      ),
+                    child: Text(
+                      'डेटाबेस एरर: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red),
                     ),
                   );
                 }
@@ -530,7 +1065,8 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
                           ),
                         );
                       },
-                      onDeleteShop: () => _deleteShop(shop),
+                      onEditShop: () => _editShopWithPassword(shop),
+                      onDeleteShop: () => _deleteShopWithPassword(shop),
                       onWhatsAppOrder: () => _sendWhatsAppOrder(
                         context: context,
                         shop: shop,
@@ -557,6 +1093,7 @@ class _HubDashboardScreenState extends State<HubDashboardScreen> {
 class ShopCard extends StatelessWidget {
   final ShopModel shop;
   final VoidCallback onOpenShop;
+  final VoidCallback onEditShop;
   final VoidCallback onDeleteShop;
   final VoidCallback onWhatsAppOrder;
 
@@ -564,6 +1101,7 @@ class ShopCard extends StatelessWidget {
     super.key,
     required this.shop,
     required this.onOpenShop,
+    required this.onEditShop,
     required this.onDeleteShop,
     required this.onWhatsAppOrder,
   });
@@ -615,12 +1153,27 @@ class ShopCard extends StatelessWidget {
                             ),
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              tooltip: 'दुकान डिलीट करें',
+                              tooltip: 'पासवर्ड डालकर एडिट करें',
+                              onPressed: onEditShop,
+                              icon: const Icon(Icons.edit_outlined,
+                                  color: Color(0xFF1E3A8A), size: 20),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'पासवर्ड डालकर डिलीट करें',
                               onPressed: onDeleteShop,
                               icon: const Icon(Icons.delete_outline,
                                   color: Colors.redAccent, size: 20),
                             ),
                           ],
+                        ),
+                        Text(
+                          'ID: ${shop.uniqueShopId}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1E3A8A),
+                          ),
                         ),
                         if (shop.address.isNotEmpty) ...[
                           const SizedBox(height: 2),
@@ -732,28 +1285,58 @@ class ShopCard extends StatelessWidget {
   }
 }
 
-class AddShopSheet extends StatefulWidget {
+class ShopFormSheet extends StatefulWidget {
   final DatabaseReference shopsRef;
-  const AddShopSheet({super.key, required this.shopsRef});
+  final UserProfileModel currentUser;
+  final ShopModel? existingShop;
+
+  const ShopFormSheet({
+    super.key,
+    required this.shopsRef,
+    required this.currentUser,
+    this.existingShop,
+  });
 
   @override
-  State<AddShopSheet> createState() => _AddShopSheetState();
+  State<ShopFormSheet> createState() => _ShopFormSheetState();
 }
 
-class _AddShopSheetState extends State<AddShopSheet> {
-  final TextEditingController _nameController = TextEditingController();
-  final TextEditingController _addressController = TextEditingController();
-  final TextEditingController _phoneController = TextEditingController();
-  final List<String> _selectedCategories = ['टाइल्स'];
+class _ShopFormSheetState extends State<ShopFormSheet> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _addressController;
+  late final TextEditingController _phoneController;
+  late final TextEditingController _passwordController;
+  late final List<String> _selectedCategories;
 
   String _imageBase64 = '';
   bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existingShop;
+    _nameController = TextEditingController(text: existing?.name ?? '');
+    _addressController = TextEditingController(
+      text: existing?.address ?? widget.currentUser.address,
+    );
+    _phoneController = TextEditingController(
+      text: existing?.phone ?? widget.currentUser.phone,
+    );
+    _passwordController = TextEditingController(
+      text: existing?.ownerPassword ?? widget.currentUser.password,
+    );
+    _selectedCategories = existing != null
+        ? List<String>.from(existing.categories)
+        : ['टाइल्स'];
+    _imageBase64 = existing?.imageBase64 ?? '';
+  }
 
   @override
   void dispose() {
     _nameController.dispose();
     _addressController.dispose();
     _phoneController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -772,15 +1355,25 @@ class _AddShopSheetState extends State<AddShopSheet> {
     }
   }
 
-  Future<void> _saveShop() async {
+  Future<void> _saveOrUpdateShop() async {
     final String name = _nameController.text.trim();
     final String address = _addressController.text.trim();
     final String phone = _phoneController.text.trim();
+    final String pass = _passwordController.text;
 
     if (name.isEmpty || phone.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('कृपया दुकान का नाम और मोबाइल नंबर भरें।'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    if (pass.length < 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('दुकान सुरक्षा के लिए कम से कम 4 अक्षरों का पासवर्ड रखें।'),
           backgroundColor: Colors.red,
         ),
       );
@@ -793,29 +1386,55 @@ class _AddShopSheetState extends State<AddShopSheet> {
 
     setState(() => _isSaving = true);
     try {
-      final DatabaseReference newRef = widget.shopsRef.push();
-      final ShopModel newShop = ShopModel(
-        id: newRef.key ?? '',
-        name: name,
-        address: address,
-        phone: phone,
-        imageBase64: _imageBase64,
-        categories: List<String>.from(_selectedCategories),
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      );
-
-      await newRef.set(newShop.toMap());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$name सेव हो गई!')),
+      if (widget.existingShop == null) {
+        final DatabaseReference newRef = widget.shopsRef.push();
+        final String uniqueId = _generateUniqueShopId();
+        final ShopModel newShop = ShopModel(
+          id: newRef.key ?? '',
+          uniqueShopId: uniqueId,
+          ownerPhone: widget.currentUser.phone,
+          ownerPassword: pass,
+          name: name,
+          address: address,
+          phone: phone,
+          imageBase64: _imageBase64,
+          categories: List<String>.from(_selectedCategories),
+          createdAt: DateTime.now().millisecondsSinceEpoch,
         );
-        Navigator.pop(context);
+        await newRef.set(newShop.toMap());
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$name सेव हो गई! ID: $uniqueId')),
+          );
+          Navigator.pop(context);
+        }
+      } else {
+        final old = widget.existingShop!;
+        final ShopModel updated = ShopModel(
+          id: old.id,
+          uniqueShopId: old.uniqueShopId,
+          ownerPhone: old.ownerPhone,
+          ownerPassword: pass,
+          name: name,
+          address: address,
+          phone: phone,
+          imageBase64: _imageBase64,
+          categories: List<String>.from(_selectedCategories),
+          createdAt: old.createdAt,
+        );
+        await widget.shopsRef.child(old.id).update(updated.toMap());
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$name अपडेट हो गई।')),
+          );
+          Navigator.pop(context);
+        }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('दुकान सेव नहीं हो सकी: $e'),
+            content: Text('सेव नहीं हो सका: $e'),
             backgroundColor: Colors.red,
           ),
         );
@@ -828,7 +1447,8 @@ class _AddShopSheetState extends State<AddShopSheet> {
   @override
   Widget build(BuildContext context) {
     final List<String> selectableCats =
-        kCategories.where((c) => c != 'सभी').toList();
+        kShopCategories.where((c) => c != 'सभी').toList();
+    final bool isEdit = widget.existingShop != null;
 
     return Padding(
       padding: EdgeInsets.only(
@@ -842,15 +1462,17 @@ class _AddShopSheetState extends State<AddShopSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'नई दुकान जोड़ें',
-              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            Text(
+              isEdit
+                  ? 'दुकान एडिट करें (${widget.existingShop!.uniqueShopId})'
+                  : 'नई दुकान जोड़ें',
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 12),
             GestureDetector(
               onTap: _pickPhoto,
               child: Container(
-                height: 125,
+                height: 120,
                 decoration: BoxDecoration(
                   color: const Color(0xFFF1F5F9),
                   borderRadius: BorderRadius.circular(14),
@@ -861,22 +1483,21 @@ class _AddShopSheetState extends State<AddShopSheet> {
                   child: _buildBase64Thumb(
                     base64Str: _imageBase64,
                     width: double.infinity,
-                    height: 125,
+                    height: 120,
                     fallback: const Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(Icons.add_a_photo_outlined,
-                            size: 32, color: Color(0xFF1E3A8A)),
-                        SizedBox(height: 6),
-                        Text('दुकान की फोटो चुनें (Base64 सेव होगी)',
-                            style: TextStyle(fontWeight: FontWeight.w600)),
+                            size: 30, color: Color(0xFF1E3A8A)),
+                        SizedBox(height: 4),
+                        Text('दुकान की फोटो चुनें (Base64 सेव होगी)'),
                       ],
                     ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             TextField(
               controller: _nameController,
               decoration: const InputDecoration(
@@ -902,8 +1523,17 @@ class _AddShopSheetState extends State<AddShopSheet> {
                 border: OutlineInputBorder(),
               ),
             ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _passwordController,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'दुकान एडिट/डिलीट पासवर्ड *',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 12),
-            const Text('कैटेगरी चुनें:',
+            const Text('दुकान की कैटेगरी चुनें:',
                 style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
             Wrap(
@@ -928,7 +1558,7 @@ class _AddShopSheetState extends State<AddShopSheet> {
             ),
             const SizedBox(height: 16),
             ElevatedButton(
-              onPressed: _isSaving ? null : _saveShop,
+              onPressed: _isSaving ? null : _saveOrUpdateShop,
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1E3A8A),
                 foregroundColor: Colors.white,
@@ -939,11 +1569,17 @@ class _AddShopSheetState extends State<AddShopSheet> {
                       width: 22,
                       height: 22,
                       child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2.5),
+                        color: Colors.white,
+                        strokeWidth: 2.5,
+                      ),
                     )
-                  : const Text('दुकान सेव करें',
-                      style:
-                          TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  : Text(
+                      isEdit ? 'बदलाव सेव करें' : 'दुकान सेव करें',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
             ),
           ],
         ),
@@ -1026,9 +1662,19 @@ class _ShopDetailScreenState extends State<ShopDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (widget.shop.address.isNotEmpty)
+                Text(
+                  'दुकान ID: ${widget.shop.uniqueShopId}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF1E3A8A),
+                  ),
+                ),
+                if (widget.shop.address.isNotEmpty) ...[
+                  const SizedBox(height: 2),
                   Text('पता: ${widget.shop.address}',
                       style: const TextStyle(fontSize: 13)),
+                ],
                 if (widget.shop.phone.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text('मोबाइल: ${widget.shop.phone}',
@@ -1343,7 +1989,9 @@ class _AddItemSheetState extends State<AddItemSheet> {
                       width: 22,
                       height: 22,
                       child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2.5),
+                        color: Colors.white,
+                        strokeWidth: 2.5,
+                      ),
                     )
                   : const Text('आइटम सेव करें',
                       style: TextStyle(fontWeight: FontWeight.bold)),
