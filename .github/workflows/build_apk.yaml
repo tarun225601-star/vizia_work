@@ -25,49 +25,19 @@ jobs:
         run: |
           rm -rf android
           flutter create . --platforms=android
-          cat << 'EOF' > android/app/build.gradle
-          plugins {
-              id "com.android.application"
-              id "kotlin-android"
-              id "dev.flutter.flutter-gradle-plugin"
-          }
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
 
-          android {
-              namespace "com.example.vizia_work"
-              compileSdk flutter.compileSdkVersion
-
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_1_8
-                  targetCompatibility JavaVersion.VERSION_1_8
-              }
-
-              kotlinOptions {
-                  jvmTarget = '1.8'
-              }
-
-              defaultConfig {
-                  applicationId "com.example.vizia_work"
-                  minSdk 21
-                  targetSdk flutter.targetSdkVersion
-                  versionCode flutter.versionCode
-                  versionName flutter.versionName
-                  multiDexEnabled true
-              }
-
-              buildTypes {
-                  release {
-                      signingConfig signingConfigs.debug
-                  }
-              }
-          }
-
-          flutter {
-              source '../..'
-          }
-
-          dependencies {
-              implementation 'androidx.multidex:multidex:2.0.1'
-          }
+          for path_str in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              p = Path(path_str)
+              if not p.exists():
+                  continue
+              text = p.read_text(encoding="utf-8")
+              text = re.sub(r"\bminSdkVersion\s+\d+", "minSdkVersion 21", text)
+              text = re.sub(r"\bminSdk\s*=\s*\d+", "minSdk = 21", text)
+              text = re.sub(r"\bminSdk\s+\d+", "minSdk 21", text)
+              p.write_text(text, encoding="utf-8")
           EOF
 
       - name: Build APK
