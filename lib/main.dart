@@ -198,8 +198,11 @@ class LocalWorkHistoryStore {
     }
 
     updated.insert(0, jsonEncode(entry));
-    final List stringOnly = updated.map((e) => e.toString()).toList();
-    await prefs.setStringList(kPrefLocalHistoryList, stringOnly);
+    final List typedStrings = List.castFrom(updated);
+    await prefs.setStringList(
+      kPrefLocalHistoryList,
+      typedStrings.map((e) => e.toString()).toList(),
+    );
   }
 
   static Future getAllWorks() async {
@@ -926,7 +929,7 @@ class _OneTimeRazorpayGearActionState
   }
 
   Future _loadState() async {
-    final bool locked = await RazorpayKeyStore.isKeyLocked();
+    final bool locked = (await RazorpayKeyStore.isKeyLocked()) == true;
     if (!mounted) return;
     setState(() {
       _visible = !locked;
@@ -1018,7 +1021,7 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
   }
 
   Future _loadHistory() async {
-    final List list = await LocalWorkHistoryStore.getAllWorks();
+    final List list = (await LocalWorkHistoryStore.getAllWorks()) as List;
     if (!mounted) return;
     setState(() {
       _items = list;
@@ -1047,9 +1050,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                   padding: const EdgeInsets.all(12),
                   itemCount: _items.length,
                   itemBuilder: (context, idx) {
-                    final Map item = _items[idx] is Map
-                        ? _items[idx] as Map
-                        : {};
+                    final Map item =
+                        _items[idx] is Map ? _items[idx] as Map : {};
                     final post = WorkPostModel.fromMap(
                       (item['id'] ?? 'local_$idx').toString(),
                       item,
@@ -1648,8 +1650,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
   Future _refreshSubscriptionState() async {
     final bool active = (await SubscriptionService.hasActiveAccess()) == true;
     final bool paid = (await SubscriptionService.hasPaidPlanActive()) == true;
-    final int daysLeft =
-        ((await SubscriptionService.remainingTrialDays()) as int);
+    final int daysLeft = ((await SubscriptionService.remainingTrialDays()) as int);
     final bool warn =
         (await SubscriptionService.shouldShowTrialWarning()) == true;
     final String label = ((await SubscriptionService.statusLabel()).toString());
@@ -1913,7 +1914,8 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       });
                     }
 
-                    if (allFetched.any((w) => (w as WorkPostModel).isExpired24Hours)) {
+                    if (allFetched
+                        .any((w) => (w as WorkPostModel).isExpired24Hours)) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         _purgeExpired24hPosts(allFetched);
                       });
