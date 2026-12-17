@@ -1,26 +1,3 @@
-name: Flutter APK Build
-on: [push]
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v3
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.19.6'
-          channel: 'stable'
-
-      - name: Get Dependencies
-        run: flutter pub get
-
       - name: Clean & Recreate Android Project
         run: |
           rm -rf android
@@ -29,24 +6,33 @@ jobs:
           from pathlib import Path
           import re
 
-          for path_str in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              p = Path(path_str)
-              if not p.exists():
-                  continue
-              text = p.read_text(encoding="utf-8")
-              text = re.sub(r"\bminSdkVersion\s+\d+", "minSdkVersion 21", text)
-              text = re.sub(r"\bminSdk\s*=\s*\d+", "minSdk = 21", text)
-              text = re.sub(r"\bminSdk\s+\d+", "minSdk 21", text)
-              p.write_text(text, encoding="utf-8")
+          for file_path in sorted(Path("android").rglob("build.gradle*")):
+              raw = file_path.read_text(encoding="utf-8")
+              updated = raw
+
+              # पुरानी minSdk / minSdkVersion लाइनों को हटाओ ताकि कोई डुप्लिकेट या 19 न बचे
+              updated = re.sub(r"^\s*minSdkVersion\b[^\r\n]*\r?\n?", "", updated, flags=re.MULTILINE)
+              updated = re.sub(r"^\s*minSdk\b[^\r\n]*\r?\n?", "", updated, flags=re.MULTILINE)
+
+              # defaultConfig ब्लॉक के अंदर 21 डालो
+              if file_path.name.endswith(".kts"):
+                  updated, count = re.subn(
+                      r"(defaultConfig\s*\{)",
+                      r"\1\n        minSdk = 21",
+                      updated,
+                      count=1,
+                  )
+              else:
+                  updated, count = re.subn(
+                      r"(defaultConfig\s*\{)",
+                      r"\1\n        minSdkVersion 21",
+                      updated,
+                      count=1,
+                  )
+
+              file_path.write_text(updated, encoding="utf-8")
+              print(f"=== Updated {file_path} (injected in defaultConfig: {count}) ===")
+              for idx, line in enumerate(updated.splitlines(), 1):
+                  if "minSdk" in line or "defaultConfig" in line:
+                      print(f"  {idx}: {line}")
           EOF
-
-      - name: Build APK
-        run: flutter build apk --release
-        env:
-          ORG_GRADLE_PROJECT_jvmargs: "-Xmx4g -XX:MaxMetaspaceSize=512m"
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
