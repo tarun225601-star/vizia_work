@@ -25,6 +25,12 @@ jobs:
         run: |
           rm -rf android
           flutter create . --platforms=android
+          if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/minSdk = [0-9]*/minSdk = 21/g; s/minSdkVersion [0-9]*/minSdk = 21/g' android/app/build.gradle.kts
+          fi
+          if [ -f android/app/build.gradle ]; then
+            sed -i 's/minSdkVersion [0-9]*/minSdkVersion 21/g; s/minSdk [0-9]*/minSdk 21/g' android/app/build.gradle
+          fi
 
       - name: Build APK
         run: flutter build apk --release
