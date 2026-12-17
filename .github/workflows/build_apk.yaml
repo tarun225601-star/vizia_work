@@ -25,12 +25,50 @@ jobs:
         run: |
           rm -rf android
           flutter create . --platforms=android
-          if [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/minSdk = [0-9]*/minSdk = 21/g; s/minSdkVersion [0-9]*/minSdk = 21/g' android/app/build.gradle.kts
-          fi
-          if [ -f android/app/build.gradle ]; then
-            sed -i 's/minSdkVersion [0-9]*/minSdkVersion 21/g; s/minSdk [0-9]*/minSdk 21/g' android/app/build.gradle
-          fi
+          cat << 'EOF' > android/app/build.gradle
+          plugins {
+              id "com.android.application"
+              id "kotlin-android"
+              id "dev.flutter.flutter-gradle-plugin"
+          }
+
+          android {
+              namespace "com.example.vizia_work"
+              compileSdk flutter.compileSdkVersion
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+
+              kotlinOptions {
+                  jvmTarget = '1.8'
+              }
+
+              defaultConfig {
+                  applicationId "com.example.vizia_work"
+                  minSdk 21
+                  targetSdk flutter.targetSdkVersion
+                  versionCode flutter.versionCode
+                  versionName flutter.versionName
+                  multiDexEnabled true
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.debug
+                  }
+              }
+          }
+
+          flutter {
+              source '../..'
+          }
+
+          dependencies {
+              implementation 'androidx.multidex:multidex:2.0.1'
+          }
+          EOF
 
       - name: Build APK
         run: flutter build apk --release
