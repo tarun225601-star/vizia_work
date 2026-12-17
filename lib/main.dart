@@ -18,6 +18,7 @@ const String kTabGetWorkDone = 'GET_WORK_DONE'; // काम कराना ह
 
 /// सब्सक्रिप्शन व टाइमिंग नियम
 const int kFreeTrialDays = 10;
+const int kTrialWarningDaysThreshold = 3; // आखिरी 3 दिन में चेतावनी
 const int kMonthlyPlanRupees = 100;
 const int kMonthlyPlanDays = 30;
 const int kAutoDeleteAfterFinalizedMs = 24 * 60 * 60 * 1000; // 24 घंटे
@@ -109,11 +110,15 @@ class SubscriptionService {
     await prefs.setInt(kPrefPaidUntilMs, nextExpiry);
   }
 
-  static Future<bool> hasActiveAccess() async {
+  static Future<bool> hasPaidPlanActive() async {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int paidUntil = await getPaidUntilMs();
-    if (paidUntil > nowMs) return true;
+    return paidUntil > nowMs;
+  }
 
+  static Future<bool> hasActiveAccess() async {
+    if (await hasPaidPlanActive()) return true;
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int trialStart = await ensureTrialStartMs();
     final int trialEnd =
         trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
@@ -130,6 +135,12 @@ class SubscriptionService {
     return (diffMs / (24 * 60 * 60 * 1000)).ceil().clamp(0, kFreeTrialDays);
   }
 
+  static Future<bool> shouldShowTrialWarning() async {
+    if (await hasPaidPlanActive()) return false;
+    final int daysLeft = await remainingTrialDays();
+    return daysLeft > 0 && daysLeft <= kTrialWarningDaysThreshold;
+  }
+
   static Future<String> statusLabel() async {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int paidUntil = await getPaidUntilMs();
@@ -142,7 +153,7 @@ class SubscriptionService {
     if (trialDays > 0) {
       return 'फ़्री ट्रायल ($trialDays/10 दिन बाकी)';
     }
-    return 'प्लान समाप्त (₹100/महीना ज़रूरी)';
+    return '10 दिन ट्रायल समाप्त — पहले सब्सक्रिप्शन लें';
   }
 }
 
@@ -196,7 +207,7 @@ class LocalWorkHistoryStore {
       try {
         final decoded = jsonDecode(itemStr);
         if (decoded is Map && workId.isNotEmpty && decoded['id'] == workId) {
-          continue; // पुराना डुप्लीकेट हटाएं, ताज़ा अपडेट रखें
+          continue;
         }
       } catch (_) {}
       updated.add(itemStr);
@@ -220,6 +231,317 @@ class LocalWorkHistoryStore {
       } catch (_) {}
     }
     return result;
+  }
+}
+
+/// ---------------------------------------------------------------------------
+/// 4. सीधा ₹100 Razorpay गेटवे हेल्पर
+/// ---------------------------------------------------------------------------
+class DirectRazorpayCheckout {
+  final Razorpay _razorpay = Razorpay();
+  VoidCallback? _onSuccess;
+  void Function(String)? _onError;
+
+  void init({
+    required VoidCallback onSuccess,
+    void Function(String message)? onError,
+  }) {
+    _onSuccess = onSuccess;
+    _onError = onError;
+    _razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleSuccess);
+    _razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, _handleError);
+    _razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
+  }
+
+  void dispose() {
+    _razorpay.clear();
+  }
+
+  void _handleSuccess(PaymentSuccessResponse response) async {
+    await SubscriptionService.activate30DaysPlan();
+    _onSuccess?.call();
+  }
+
+  void _handleError(PaymentFailureResponse response) {
+    _onError?.call(response.message ?? 'पेमेंट पूरा नहीं हो सका।');
+  }
+
+  void _handleExternalWallet(ExternalWalletResponse response) {}
+
+  Future<void> openRupees100Gateway({
+    required BuildContext context,
+    String phone = '',
+    String name = '',
+  }) async {
+    final String liveKey = await RazorpayKeyStore.getKeyId();
+    if (liveKey.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'पहले गियर आइकन (⚙️) से Razorpay Live Key ID सेव करें।',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+
+    final options = {
+      'key': liveKey,
+      'amount': kMonthlyPlanRupees * 100, // ₹100 = 10000 paise
+      'currency': 'INR',
+      'name': kAppBrandName,
+      'description': '₹100 / महीना (30 दिन सब्सक्रिप्शन)',
+      'prefill': {
+        'contact': phone,
+        'name': name,
+      },
+      'theme': {
+        'color': '#1E3A8A',
+      },
+    };
+
+    try {
+      _razorpay.open(options);
+    } catch (e) {
+      _onError?.call('पेमेंट गेटवे नहीं खुल सका: $e');
+    }
+  }
+}
+
+/// ---------------------------------------------------------------------------
+/// 5. फुल-स्क्रीन सब्सक्रिप्शन लॉक बैनर (बिना सब्सक्रिप्शन ऐप नहीं खुलेगा)
+/// ---------------------------------------------------------------------------
+class SubscriptionLockedFullScreen extends StatefulWidget {
+  final HubUserModel? user;
+  final VoidCallback onUnlocked;
+
+  const SubscriptionLockedFullScreen({
+    super.key,
+    this.user,
+    required this.onUnlocked,
+  });
+
+  @override
+  State<SubscriptionLockedFullScreen> createState() =>
+      _SubscriptionLockedFullScreenState();
+}
+
+class _SubscriptionLockedFullScreenState
+    extends State<SubscriptionLockedFullScreen> {
+  final DirectRazorpayCheckout _checkout = DirectRazorpayCheckout();
+
+  @override
+  void initState() {
+    super.initState();
+    _checkout.init(
+      onSuccess: () {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('₹100 पेमेंट सफल! 30 दिन का सब्सक्रिप्शन चालू हो गया।'),
+            backgroundColor: Color(0xFF059669),
+          ),
+        );
+        widget.onUnlocked();
+      },
+      onError: (msg) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg), backgroundColor: Colors.red),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _checkout.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openHistory() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const LocalWorkHistoryScreen()),
+    );
+  }
+
+  Future<void> _resetUserId() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(kPrefPhoneKey);
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const InitialTwoTabsScreen()),
+      (_) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0F172A),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0F172A),
+          foregroundColor: Colors.white,
+          elevation: 0,
+          title: const Text(
+            kAppBrandName,
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
+          ),
+          actions: [
+            const OneTimeRazorpayGearAction(),
+            IconButton(
+              tooltip: 'पुराने काम (लोकल)',
+              onPressed: _openHistory,
+              icon: const Icon(Icons.history_rounded, color: Colors.white70),
+            ),
+            if (widget.user != null)
+              IconButton(
+                tooltip: 'ID बदलें',
+                onPressed: _resetUserId,
+                icon: const Icon(Icons.logout_rounded, color: Colors.white70),
+              ),
+          ],
+        ),
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: const Color(0xFFEF4444), width: 2),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: const Color(0xFFEF4444), width: 1.5),
+                      ),
+                      child: const Icon(
+                        Icons.lock_rounded,
+                        size: 38,
+                        color: Color(0xFFDC2626),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'चेतावनी: 10 दिन फ़्री ट्रायल पूरा हो गया',
+                        style: TextStyle(
+                          color: Color(0xFFB91C1C),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'पहले सब्सक्रिप्शन लें, बाद में ऐप चलाएं',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'आपका 10 दिन का फ़्री समय समाप्त हो चुका है। जब तक ₹100 / महीना (30 दिन) सब्सक्रिप्शन नहीं लिया जाएगा, तब तक ऐप के काम और बिड सेक्शन बंद रहेंगे।',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: Color(0xFF475569),
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0FDF4),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: const Color(0xFF86EFAC)),
+                      ),
+                      child: const Column(
+                        children: [
+                          Text(
+                            'मासिक प्लान: ₹100 / 30 दिन',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF065F46),
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            'पेमेंट होते ही पूरा ऐप तुरंत 30 दिन के लिए खुल जाएगा',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF047857),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF059669),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => _checkout.openRupees100Gateway(
+                          context: context,
+                          phone: widget.user?.phone ?? '',
+                          name: widget.user?.name ?? '',
+                        ),
+                        icon: const Icon(Icons.payment_rounded, size: 22),
+                        label: const Text(
+                          '₹100 सब्सक्रिप्शन लें (पेमेंट खोलें)',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -705,167 +1027,6 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
 }
 
 /// ---------------------------------------------------------------------------
-/// ₹100 / महीना (30 दिन) Razorpay Live पेमेंट डायलॉग / शीट
-/// ---------------------------------------------------------------------------
-Future<bool> showMonthlySubscriptionSheet({
-  required BuildContext context,
-  required HubUserModel user,
-}) async {
-  final bool? activated = await showModalBottomSheet<bool>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.white,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-    ),
-    builder: (_) => _RazorpayMonthlyPlanSheet(user: user),
-  );
-  return activated == true;
-}
-
-class _RazorpayMonthlyPlanSheet extends StatefulWidget {
-  final HubUserModel user;
-  const _RazorpayMonthlyPlanSheet({required this.user});
-
-  @override
-  State<_RazorpayMonthlyPlanSheet> createState() =>
-      _RazorpayMonthlyPlanSheetState();
-}
-
-class _RazorpayMonthlyPlanSheetState extends State<_RazorpayMonthlyPlanSheet> {
-  late Razorpay _razorpay;
-  bool _processing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _razorpay = Razorpay();
-    _razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleSuccess);
-    _razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, _handleError);
-    _razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
-  }
-
-  @override
-  void dispose() {
-    _razorpay.clear();
-    super.dispose();
-  }
-
-  Future<void> _handleSuccess(PaymentSuccessResponse response) async {
-    await SubscriptionService.activate30DaysPlan();
-    if (!mounted) return;
-    setState(() => _processing = false);
-    Navigator.pop(context, true);
-  }
-
-  void _handleError(PaymentFailureResponse response) {
-    if (!mounted) return;
-    setState(() => _processing = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('पेमेंट पूरा नहीं हो सका: ${response.message ?? ''}'),
-        backgroundColor: Colors.red,
-      ),
-    );
-  }
-
-  void _handleExternalWallet(ExternalWalletResponse response) {
-    if (!mounted) return;
-    setState(() => _processing = false);
-  }
-
-  Future<void> _startLiveRazorpayPayment() async {
-    final String liveKey = await RazorpayKeyStore.getKeyId();
-    if (liveKey.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content:
-              Text('पहले सेटिंग गियर (⚙️) से Razorpay Live Key ID सेव करें।'),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-
-    setState(() => _processing = true);
-
-    final options = {
-      'key': liveKey,
-      'amount': kMonthlyPlanRupees * 100, // ₹100 = 10000 paise
-      'currency': 'INR',
-      'name': kAppBrandName,
-      'description': '₹100 / महीना (30 दिन सब्सक्रिप्शन)',
-      'prefill': {
-        'contact': widget.user.phone,
-        'name': widget.user.name,
-      },
-      'theme': {
-        'color': '#1E3A8A',
-      },
-    };
-
-    try {
-      _razorpay.open(options);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _processing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Razorpay नहीं खुल सका: $e'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            'मासिक सब्सक्रिप्शन (₹100 / महीना)',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            '• 10 दिन का फ़्री ट्रायल पूरा होने के बाद ऐप चलाने के लिए ₹100 / 30 दिन का प्लान ज़रूरी है।\n'
-            '• कोई कमीशन कटौती नहीं, कोई मैनुअल एडमिन रुकावट नहीं।\n'
-            '• पूरा काम का रिकॉर्ड आपके फ़ोन के लोकल स्टोरेज में रहेगा और बिड कन्फ़र्म होने के 24 घंटे बाद पोस्ट ऑटोमैटिक हट जाएगी।',
-            style: TextStyle(fontSize: 13, color: Color(0xFF334155), height: 1.45),
-          ),
-          const SizedBox(height: 18),
-          ElevatedButton.icon(
-            onPressed: _processing ? null : _startLiveRazorpayPayment,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF059669),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 15),
-            ),
-            icon: _processing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                        color: Colors.white, strokeWidth: 2.5),
-                  )
-                : const Icon(Icons.payment_rounded),
-            label: const Text(
-              '₹100 का भुगतान करें (30 दिन चालू)',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// ---------------------------------------------------------------------------
 /// लोकल स्टोरेज में सेव पुराने काम देखने की स्क्रीन
 /// ---------------------------------------------------------------------------
 class LocalWorkHistoryScreen extends StatefulWidget {
@@ -886,7 +1047,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
   }
 
   Future<void> _loadHistory() async {
-    final list = await LocalWorkHistoryStore.getAllWorks();
+    final List> list =
+        await LocalWorkHistoryStore.getAllWorks();
     if (!mounted) return;
     setState(() {
       _items = list;
@@ -1005,37 +1167,59 @@ class EntryGateScreen extends StatefulWidget {
 }
 
 class _EntryGateScreenState extends State<EntryGateScreen> {
+  bool _checking = true;
+  bool _lockedBySubscription = false;
+  HubUserModel? _loadedUser;
+
   @override
   void initState() {
     super.initState();
-    _checkUser();
+    _checkUserAndSubscription();
   }
 
-  Future<void> _checkUser() async {
+  Future<void> _checkUserAndSubscription() async {
+    setState(() => _checking = true);
     await SubscriptionService.ensureTrialStartMs();
-    await Future.delayed(const Duration(milliseconds: 250));
+    await Future.delayed(const Duration(milliseconds: 200));
+
     final prefs = await SharedPreferences.getInstance();
     final phone = _normalizePhoneKey(prefs.getString(kPrefPhoneKey) ?? '');
-    if (!mounted) return;
+    HubUserModel? userObj;
 
     if (phone.isNotEmpty) {
-      final snap = await FirebaseDatabase.instance
-          .ref()
-          .child('bid_hub_users')
-          .child(phone)
-          .get();
-      if (!mounted) return;
-      if (snap.exists && snap.value is Map) {
-        final user =
-            HubUserModel.fromMap(phone, snap.value as Map<dynamic, dynamic>);
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => WorkBidsDashboardScreen(currentUser: user),
-          ),
-        );
-        return;
-      }
+      try {
+        final snap = await FirebaseDatabase.instance
+            .ref()
+            .child('bid_hub_users')
+            .child(phone)
+            .get();
+        if (snap.exists && snap.value is Map) {
+          userObj =
+              HubUserModel.fromMap(phone, snap.value as Map<dynamic, dynamic>);
+        }
+      } catch (_) {}
+    }
+
+    final bool hasAccess = await SubscriptionService.hasActiveAccess();
+    if (!mounted) return;
+
+    if (!hasAccess) {
+      setState(() {
+        _loadedUser = userObj;
+        _lockedBySubscription = true;
+        _checking = false;
+      });
+      return;
+    }
+
+    if (userObj != null) {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WorkBidsDashboardScreen(currentUser: userObj!),
+        ),
+      );
+      return;
     }
 
     Navigator.pushReplacement(
@@ -1046,35 +1230,69 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      backgroundColor: Color(0xFF1E3A8A),
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.gavel_rounded, size: 62, color: Colors.white),
-            SizedBox(height: 12),
-            Text(
-              kAppBrandName,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 23,
-                fontWeight: FontWeight.w900,
+    if (_checking) {
+      return const Scaffold(
+        backgroundColor: Color(0xFF1E3A8A),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.gavel_rounded, size: 62, color: Colors.white),
+              SizedBox(height: 12),
+              Text(
+                kAppBrandName,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 23,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
-            ),
-            SizedBox(height: 18),
-            CircularProgressIndicator(color: Colors.white),
-          ],
+              SizedBox(height: 18),
+              CircularProgressIndicator(color: Colors.white),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+
+    if (_lockedBySubscription) {
+      return SubscriptionLockedFullScreen(
+        user: _loadedUser,
+        onUnlocked: _checkUserAndSubscription,
+      );
+    }
+
+    return const InitialTwoTabsScreen();
   }
 }
 
-class InitialTwoTabsScreen extends StatelessWidget {
+class InitialTwoTabsScreen extends StatefulWidget {
   const InitialTwoTabsScreen({super.key});
 
+  @override
+  State<InitialTwoTabsScreen> createState() => _InitialTwoTabsScreenState();
+}
+
+class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
+  bool _hasAccess = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkAccess();
+  }
+
+  Future<void> _checkAccess() async {
+    final active = await SubscriptionService.hasActiveAccess();
+    if (!mounted) return;
+    setState(() => _hasAccess = active);
+  }
+
   void _openCreateIdForm(BuildContext context, String tabType) {
+    if (!_hasAccess) {
+      setState(() {});
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1149,6 +1367,10 @@ class InitialTwoTabsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!_hasAccess) {
+      return SubscriptionLockedFullScreen(onUnlocked: _checkAccess);
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(kAppBrandName),
@@ -1167,7 +1389,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               const Text(
-                'खुली ID बनाएं — 10 दिन फ़्री ट्रायल और उसके बाद ₹100/महीना सब्सक्रिप्शन। कोई एडमिन अप्रूवल रुकावट नहीं।',
+                'खुली ID बनाएं — 10 दिन फ़्री ट्रायल और उसके बाद ₹100/महीना सब्सक्रिप्शन।',
                 style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
               ),
               const SizedBox(height: 24),
@@ -1222,6 +1444,21 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   }
 
   Future<void> _saveIdAndOpenDashboard() async {
+    if (!await SubscriptionService.hasActiveAccess()) {
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SubscriptionLockedFullScreen(
+            onUnlocked: () {
+              if (mounted) setState(() {});
+            },
+          ),
+        ),
+      );
+      return;
+    }
+
     final String phoneKey = _normalizePhoneKey(_phoneCtrl.text.trim());
     final String pass = _passCtrl.text;
     final String addr = _addressCtrl.text.trim();
@@ -1405,25 +1642,61 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
   final DatabaseReference _usersRef =
       FirebaseDatabase.instance.ref().child('bid_hub_users');
   final TextEditingController _searchCtrl = TextEditingController();
+  final DirectRazorpayCheckout _checkout = DirectRazorpayCheckout();
 
   String _search = '';
   String _planStatusText = 'जांच रहे हैं...';
   bool _hasAccess = true;
+  bool _hasPaidPlan = false;
+  int _trialDaysLeft = kFreeTrialDays;
+  bool _showWarning = false;
 
   @override
   void initState() {
     super.initState();
+    _checkout.init(
+      onSuccess: () async {
+        await _refreshSubscriptionState();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('₹100 का पेमेंट सफल! 30 दिन का प्लान चालू हो गया।'),
+            backgroundColor: Color(0xFF059669),
+          ),
+        );
+      },
+      onError: (msg) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg), backgroundColor: Colors.red),
+        );
+      },
+    );
     _refreshSubscriptionState();
   }
 
   Future<void> _refreshSubscriptionState() async {
-    final active = await SubscriptionService.hasActiveAccess();
-    final label = await SubscriptionService.statusLabel();
+    final bool active = await SubscriptionService.hasActiveAccess();
+    final bool paid = await SubscriptionService.hasPaidPlanActive();
+    final int daysLeft = await SubscriptionService.remainingTrialDays();
+    final bool warn = await SubscriptionService.shouldShowTrialWarning();
+    final String label = await SubscriptionService.statusLabel();
     if (!mounted) return;
     setState(() {
       _hasAccess = active;
+      _hasPaidPlan = paid;
+      _trialDaysLeft = daysLeft;
+      _showWarning = warn;
       _planStatusText = label;
     });
+  }
+
+  Future<void> _triggerDirectRupees100Payment(HubUserModel me) async {
+    await _checkout.openRupees100Gateway(
+      context: context,
+      phone: me.phone,
+      name: me.name,
+    );
   }
 
   /// बिड कन्फ़र्म होने के 24 घंटे बाद ऑटोमैटिक डिलीट (और पहले लोकल में सुरक्षित)
@@ -1447,19 +1720,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     }
   }
 
-  Future<bool> _ensureSubscriptionOrPrompt(HubUserModel me) async {
-    final active = await SubscriptionService.hasActiveAccess();
-    if (active) {
-      await _refreshSubscriptionState();
-      return true;
-    }
-    if (!mounted) return false;
-    final bool paid =
-        await showMonthlySubscriptionSheet(context: context, user: me);
-    await _refreshSubscriptionState();
-    return paid;
-  }
-
   void _openLocalHistory() {
     Navigator.push(
       context,
@@ -1481,12 +1741,13 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _checkout.dispose();
     super.dispose();
   }
 
   Future<void> _openPostWorkSheet(HubUserModel me) async {
-    final ok = await _ensureSubscriptionOrPrompt(me);
-    if (!ok || !mounted) return;
+    await _refreshSubscriptionState();
+    if (!_hasAccess || !mounted) return;
 
     showModalBottomSheet(
       context: context,
@@ -1504,6 +1765,13 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_hasAccess && !_hasPaidPlan) {
+      return SubscriptionLockedFullScreen(
+        user: widget.currentUser,
+        onUnlocked: _refreshSubscriptionState,
+      );
+    }
+
     return StreamBuilder<DatabaseEvent>(
       stream: _usersRef.child(widget.currentUser.phone).onValue,
       builder: (context, meSnap) {
@@ -1512,6 +1780,9 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
         if (rawMe is Map) {
           me = HubUserModel.fromMap(widget.currentUser.phone, rawMe);
         }
+
+        final bool isEndingSoonWarning =
+            _hasAccess && !_hasPaidPlan && _showWarning;
 
         return Scaffold(
           appBar: AppBar(
@@ -1524,12 +1795,10 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                 ),
                 Text(
                   '${me.name} • $_planStatusText',
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: _hasAccess
-                        ? const Color(0xFF059669)
-                        : const Color(0xFFB91C1C),
+                    color: Color(0xFF059669),
                   ),
                 ),
               ],
@@ -1543,12 +1812,8 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                     color: Color(0xFF1E3A8A)),
               ),
               IconButton(
-                tooltip: '₹100/महीना सब्सक्रिप्शन',
-                onPressed: () async {
-                  await showMonthlySubscriptionSheet(
-                      context: context, user: me);
-                  await _refreshSubscriptionState();
-                },
+                tooltip: '₹100/महीना पेमेंट गेटवे खोलें',
+                onPressed: () => _triggerDirectRupees100Payment(me),
                 icon: const Icon(Icons.workspace_premium_rounded,
                     color: Color(0xFF059669)),
               ),
@@ -1562,34 +1827,41 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
           ),
           body: Column(
             children: [
-              if (!_hasAccess)
+              if (isEndingSoonWarning)
                 Container(
                   width: double.infinity,
-                  color: const Color(0xFFFEF2F2),
+                  color: const Color(0xFFFFFBEB),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   child: Row(
                     children: [
-                      const Icon(Icons.lock_clock_rounded,
-                          color: Color(0xFFB91C1C), size: 20),
+                      const Icon(
+                        Icons.warning_amber_rounded,
+                        color: Color(0xFFD97706),
+                        size: 22,
+                      ),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          '10 दिन का फ़्री ट्रायल पूरा हो गया है। ₹100/महीना प्लान लेकर आगे बढ़ें।',
-                          style: TextStyle(
+                          'चेतावनी: फ़्री ट्रायल में सिर्फ़ $_trialDaysLeft दिन बाकी हैं! इसके बाद बिना ₹100 सब्सक्रिप्शन ऐप लॉक हो जाएगा।',
+                          style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w800,
-                            color: Color(0xFF991B1B),
+                            color: Color(0xFF92400E),
                           ),
                         ),
                       ),
-                      TextButton(
-                        onPressed: () async {
-                          await showMonthlySubscriptionSheet(
-                              context: context, user: me);
-                          await _refreshSubscriptionState();
-                        },
-                        child: const Text('₹100 प्लान'),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF059669),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                        ),
+                        onPressed: () => _triggerDirectRupees100Payment(me),
+                        child: const Text('₹100 प्लान',
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.bold)),
                       ),
                     ],
                   ),
@@ -1731,12 +2003,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                     work: post,
                                     workRef: _worksRef.child(post.id),
                                     currentUser: me,
-                                    hasActiveSubscription: _hasAccess,
-                                    onNeedSubscription: () async {
-                                      await showMonthlySubscriptionSheet(
-                                          context: context, user: me);
-                                      await _refreshSubscriptionState();
-                                    },
                                   ),
                                 ),
                               );
@@ -2173,16 +2439,12 @@ class WorkBidsDetailScreen extends StatefulWidget {
   final WorkPostModel work;
   final DatabaseReference workRef;
   final HubUserModel currentUser;
-  final bool hasActiveSubscription;
-  final Future<void> Function()? onNeedSubscription;
 
   const WorkBidsDetailScreen({
     super.key,
     required this.work,
     required this.workRef,
     required this.currentUser,
-    required this.hasActiveSubscription,
-    this.onNeedSubscription,
   });
 
   @override
@@ -2221,10 +2483,27 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
   Future<void> _placeBid() async {
     final bool active = await SubscriptionService.hasActiveAccess();
     if (!active) {
-      if (widget.onNeedSubscription != null) {
-        await widget.onNeedSubscription!();
-      }
-      if (!await SubscriptionService.hasActiveAccess()) return;
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SubscriptionLockedFullScreen(
+            user: widget.currentUser,
+            onUnlocked: () {
+              if (!mounted) return;
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      WorkBidsDashboardScreen(currentUser: widget.currentUser),
+                ),
+              );
+            },
+          ),
+        ),
+        (_) => false,
+      );
+      return;
     }
 
     final double? amount = double.tryParse(_bidAmountCtrl.text.trim());
@@ -2288,7 +2567,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
             Text('काम करने वाला: ${chosenBid.bidderName}'),
             const SizedBox(height: 8),
             const Text(
-              '• कोई कमीशन कटौती नहीं है।\n'
               '• यह काम लोकल स्टोरेज में सेव हो जाएगा और कन्फ़र्म होने के 24 घंटे बाद यहाँ से ऑटोमैटिक हट जाएगा।',
               style: TextStyle(fontSize: 12, color: Color(0xFF065F46)),
             ),
@@ -2363,7 +2641,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
             _normalizePhoneKey(work.customerPhone) == myPhone;
         final bool isFinalized = work.status == 'FINALIZED';
 
-        // यदि यह यूज़र वही वर्कर है जिसकी बिड फाइनल हुई है, तो उसके लोकल स्टोरेज में भी सेव करें
         if (isFinalized &&
             _normalizePhoneKey(work.finalBidderPhone) == myPhone) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
