@@ -12,16 +12,14 @@ import 'package:razorpay_flutter/razorpay_flutter.dart';
 
 const String kAppBrandName = 'Tile and Sanitary Hub';
 
-/// शुरुआत के 2 मुख्य टैब
-const String kTabDoWork = 'DO_WORK'; // तुमको काम करना है
-const String kTabGetWorkDone = 'GET_WORK_DONE'; // काम कराना है
+const String kTabDoWork = 'DO_WORK';
+const String kTabGetWorkDone = 'GET_WORK_DONE';
 
-/// सब्सक्रिप्शन व टाइमिंग नियम
 const int kFreeTrialDays = 10;
-const int kTrialWarningDaysThreshold = 3; // आखिरी 3 दिन में चेतावनी
+const int kTrialWarningDaysThreshold = 3;
 const int kMonthlyPlanRupees = 100;
 const int kMonthlyPlanDays = 30;
-const int kAutoDeleteAfterFinalizedMs = 24 * 60 * 60 * 1000; // 24 घंटे
+const int kAutoDeleteAfterFinalizedMs = 24 * 60 * 60 * 1000;
 
 const String kPrefPhoneKey = 'bid_hub_phone';
 const String kPrefTrialStartMs = 'trial_start_ms_v1';
@@ -81,11 +79,8 @@ class BidWorkHubApp extends StatelessWidget {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 1. 10 दिन फ़्री ट्रायल + ₹100 / 30 दिन सब्सक्रिप्शन सर्विस
-/// ---------------------------------------------------------------------------
 class SubscriptionService {
-  static Future<int> ensureTrialStartMs() async {
+  static Future ensureTrialStartMs() async {
     final prefs = await SharedPreferences.getInstance();
     int? startMs = prefs.getInt(kPrefTrialStartMs);
     if (startMs == null || startMs <= 0) {
@@ -95,58 +90,54 @@ class SubscriptionService {
     return startMs;
   }
 
-  static Future<int> getPaidUntilMs() async {
+  static Future getPaidUntilMs() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt(kPrefPaidUntilMs) ?? 0;
   }
 
-  static Future<void> activate30DaysPlan() async {
+  static Future activate30DaysPlan() async {
     final prefs = await SharedPreferences.getInstance();
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int currentPaidUntil = prefs.getInt(kPrefPaidUntilMs) ?? 0;
     final int baseMs = currentPaidUntil > nowMs ? currentPaidUntil : nowMs;
-    final int nextExpiry =
-        baseMs + (kMonthlyPlanDays * 24 * 60 * 60 * 1000);
+    final int nextExpiry = baseMs + (kMonthlyPlanDays * 24 * 60 * 60 * 1000);
     await prefs.setInt(kPrefPaidUntilMs, nextExpiry);
   }
 
-  static Future<bool> hasPaidPlanActive() async {
+  static Future hasPaidPlanActive() async {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int paidUntil = await getPaidUntilMs();
     return paidUntil > nowMs;
   }
 
-  static Future<bool> hasActiveAccess() async {
+  static Future hasActiveAccess() async {
     if (await hasPaidPlanActive()) return true;
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int trialStart = await ensureTrialStartMs();
-    final int trialEnd =
-        trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
+    final int trialEnd = trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
     return nowMs < trialEnd;
   }
 
-  static Future<int> remainingTrialDays() async {
+  static Future remainingTrialDays() async {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int trialStart = await ensureTrialStartMs();
-    final int trialEnd =
-        trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
+    final int trialEnd = trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
     if (nowMs >= trialEnd) return 0;
     final int diffMs = trialEnd - nowMs;
     return (diffMs / (24 * 60 * 60 * 1000)).ceil().clamp(0, kFreeTrialDays);
   }
 
-  static Future<bool> shouldShowTrialWarning() async {
+  static Future shouldShowTrialWarning() async {
     if (await hasPaidPlanActive()) return false;
     final int daysLeft = await remainingTrialDays();
     return daysLeft > 0 && daysLeft <= kTrialWarningDaysThreshold;
   }
 
-  static Future<String> statusLabel() async {
+  static Future statusLabel() async {
     final int nowMs = DateTime.now().millisecondsSinceEpoch;
     final int paidUntil = await getPaidUntilMs();
     if (paidUntil > nowMs) {
-      final int daysLeft =
-          ((paidUntil - nowMs) / (24 * 60 * 60 * 1000)).ceil();
+      final int daysLeft = ((paidUntil - nowMs) / (24 * 60 * 60 * 1000)).ceil();
       return '₹100 प्लान चालू ($daysLeft दिन बाकी)';
     }
     final int trialDays = await remainingTrialDays();
@@ -157,23 +148,20 @@ class SubscriptionService {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 2. Razorpay Live Key लोकल स्टोरेज (गियर आइकन से सेव व लॉक)
-/// ---------------------------------------------------------------------------
 class RazorpayKeyStore {
-  static Future<bool> isKeyLocked() async {
+  static Future isKeyLocked() async {
     final prefs = await SharedPreferences.getInstance();
     final bool locked = prefs.getBool(kPrefRazorpayKeyLocked) ?? false;
     final String key = (prefs.getString(kPrefRazorpayKeyId) ?? '').trim();
     return locked && key.isNotEmpty;
   }
 
-  static Future<String> getKeyId() async {
+  static Future getKeyId() async {
     final prefs = await SharedPreferences.getInstance();
     return (prefs.getString(kPrefRazorpayKeyId) ?? '').trim();
   }
 
-  static Future<bool> saveAndHideGear(String rawKeyId) async {
+  static Future saveAndHideGear(String rawKeyId) async {
     final String clean = rawKeyId.trim();
     if (clean.isEmpty) return false;
     final prefs = await SharedPreferences.getInstance();
@@ -183,50 +171,46 @@ class RazorpayKeyStore {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 3. लोकल हिस्ट्री स्टोरेज (बिड फाइनल होने पर सेव)
-/// ---------------------------------------------------------------------------
 class LocalWorkHistoryStore {
-  static Future<void> saveFinalizedWork(
-    Map<String, dynamic> workMap, {
+  static Future saveFinalizedWork(
+    Map workMap, {
     required String roleTag,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final List<String> rawList =
-        prefs.getStringList(kPrefLocalHistoryList) ?? <String>[];
+    final List rawList = prefs.getStringList(kPrefLocalHistoryList) ?? [];
 
     final String workId = (workMap['id'] ?? '').toString();
-    final Map<String, dynamic> entry = {
+    final Map entry = {
       ...workMap,
       'historyRole': roleTag,
       'savedLocallyAt': DateTime.now().millisecondsSinceEpoch,
     };
 
-    final List<String> updated = [];
+    final List updated = [];
     for (final itemStr in rawList) {
       try {
-        final decoded = jsonDecode(itemStr);
+        final decoded = jsonDecode(itemStr.toString());
         if (decoded is Map && workId.isNotEmpty && decoded['id'] == workId) {
           continue;
         }
       } catch (_) {}
-      updated.add(itemStr);
+      updated.add(itemStr.toString());
     }
 
     updated.insert(0, jsonEncode(entry));
-    await prefs.setStringList(kPrefLocalHistoryList, updated);
+    final List stringOnly = updated.map((e) => e.toString()).toList();
+    await prefs.setStringList(kPrefLocalHistoryList, stringOnly);
   }
 
-  static Future<List>> getAllWorks() async {
+  static Future getAllWorks() async {
     final prefs = await SharedPreferences.getInstance();
-    final List<String> rawList =
-        prefs.getStringList(kPrefLocalHistoryList) ?? <String>[];
-    final List> result = [];
+    final List rawList = prefs.getStringList(kPrefLocalHistoryList) ?? [];
+    final List result = [];
     for (final itemStr in rawList) {
       try {
-        final decoded = jsonDecode(itemStr);
+        final decoded = jsonDecode(itemStr.toString());
         if (decoded is Map) {
-          result.add(Map<String, dynamic>.from(decoded));
+          result.add(Map.from(decoded));
         }
       } catch (_) {}
     }
@@ -234,9 +218,6 @@ class LocalWorkHistoryStore {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 4. सीधा ₹100 Razorpay गेटवे हेल्पर
-/// ---------------------------------------------------------------------------
 class DirectRazorpayCheckout {
   final Razorpay _razorpay = Razorpay();
   VoidCallback? _onSuccess;
@@ -268,7 +249,7 @@ class DirectRazorpayCheckout {
 
   void _handleExternalWallet(ExternalWalletResponse response) {}
 
-  Future<void> openRupees100Gateway({
+  Future openRupees100Gateway({
     required BuildContext context,
     String phone = '',
     String name = '',
@@ -290,7 +271,7 @@ class DirectRazorpayCheckout {
 
     final options = {
       'key': liveKey,
-      'amount': kMonthlyPlanRupees * 100, // ₹100 = 10000 paise
+      'amount': kMonthlyPlanRupees * 100,
       'currency': 'INR',
       'name': kAppBrandName,
       'description': '₹100 / महीना (30 दिन सब्सक्रिप्शन)',
@@ -311,9 +292,6 @@ class DirectRazorpayCheckout {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// 5. फुल-स्क्रीन सब्सक्रिप्शन लॉक बैनर (बिना सब्सक्रिप्शन ऐप नहीं खुलेगा)
-/// ---------------------------------------------------------------------------
 class SubscriptionLockedFullScreen extends StatefulWidget {
   final HubUserModel? user;
   final VoidCallback onUnlocked;
@@ -325,8 +303,7 @@ class SubscriptionLockedFullScreen extends StatefulWidget {
   });
 
   @override
-  State<SubscriptionLockedFullScreen> createState() =>
-      _SubscriptionLockedFullScreenState();
+  State createState() => _SubscriptionLockedFullScreenState();
 }
 
 class _SubscriptionLockedFullScreenState
@@ -362,14 +339,14 @@ class _SubscriptionLockedFullScreenState
     super.dispose();
   }
 
-  Future<void> _openHistory() async {
+  Future _openHistory() async {
     await Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const LocalWorkHistoryScreen()),
     );
   }
 
-  Future<void> _resetUserId() async {
+  Future _resetUserId() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPrefPhoneKey);
     if (!mounted) return;
@@ -557,18 +534,18 @@ Uint8List? _decodeBase64Image(String raw) {
   }
 }
 
-Future<List<String>> _pickMultipleImagesAsBase64() async {
+Future _pickMultipleImagesAsBase64() async {
   final ImagePicker picker = ImagePicker();
-  final List<XFile> pickedList = await picker.pickMultiImage(
+  final List pickedList = await picker.pickMultiImage(
     maxWidth: 800,
     imageQuality: 55,
   );
   if (pickedList.isEmpty) return [];
 
-  final List<String> encoded = [];
-  for (final XFile xfile in pickedList) {
+  final List encoded = [];
+  for (final xfile in pickedList) {
     try {
-      final Uint8List bytes = await xfile.readAsBytes();
+      final Uint8List bytes = await (xfile as XFile).readAsBytes();
       if (bytes.isNotEmpty) {
         encoded.add(base64Encode(bytes));
       }
@@ -599,7 +576,7 @@ Widget _buildBase64Thumb({
 
 void _openZoomablePhotosViewer({
   required BuildContext context,
-  required List<String> photos,
+  required List photos,
   int initialIndex = 0,
 }) {
   if (photos.isEmpty) return;
@@ -617,7 +594,7 @@ void _openZoomablePhotosViewer({
 }
 
 class _ZoomablePhotoGalleryScreen extends StatefulWidget {
-  final List<String> photos;
+  final List photos;
   final int initialIndex;
 
   const _ZoomablePhotoGalleryScreen({
@@ -626,8 +603,7 @@ class _ZoomablePhotoGalleryScreen extends StatefulWidget {
   });
 
   @override
-  State<_ZoomablePhotoGalleryScreen> createState() =>
-      _ZoomablePhotoGalleryScreenState();
+  State createState() => _ZoomablePhotoGalleryScreenState();
 }
 
 class _ZoomablePhotoGalleryScreenState
@@ -665,7 +641,8 @@ class _ZoomablePhotoGalleryScreenState
         itemCount: widget.photos.length,
         onPageChanged: (i) => setState(() => _currentIdx = i),
         itemBuilder: (context, index) {
-          final Uint8List? bytes = _decodeBase64Image(widget.photos[index]);
+          final Uint8List? bytes =
+              _decodeBase64Image(widget.photos[index].toString());
           if (bytes == null || bytes.isEmpty) {
             return const Center(
               child: Text('फ़ोटो नहीं खुल सकी',
@@ -731,7 +708,7 @@ class HubUserModel {
     required this.createdAt,
   });
 
-  Map<String, dynamic> toMap() {
+  Map toMap() {
     return {
       'phone': phone,
       'password': password,
@@ -744,7 +721,7 @@ class HubUserModel {
     };
   }
 
-  factory HubUserModel.fromMap(String key, Map<dynamic, dynamic> map) {
+  factory HubUserModel.fromMap(String key, Map map) {
     final String entryCat = (map['entryCategory'] ?? kTabGetWorkDone).toString();
     final bool bidder = map['canBid'] == true || entryCat == kTabDoWork;
 
@@ -772,12 +749,12 @@ class WorkPostModel {
   final String title;
   final String description;
   final String budgetHint;
-  final List<String> photoList;
-  final String status; // OPEN | FINALIZED
+  final List photoList;
+  final String status;
   final String finalBidderPhone;
   final String finalBidderName;
   final double finalAmount;
-  final int finalizedAt; // बिड कन्फ़र्म होने का समय (ms)
+  final int finalizedAt;
   final int createdAt;
 
   WorkPostModel({
@@ -797,7 +774,7 @@ class WorkPostModel {
     required this.createdAt,
   });
 
-  String get firstPhoto => photoList.isNotEmpty ? photoList.first : '';
+  String get firstPhoto => photoList.isNotEmpty ? photoList.first.toString() : '';
 
   bool get isExpired24Hours {
     if (status != 'FINALIZED' || finalizedAt <= 0) return false;
@@ -805,7 +782,7 @@ class WorkPostModel {
         kAutoDeleteAfterFinalizedMs;
   }
 
-  Map<String, dynamic> toMap() {
+  Map toMap() {
     return {
       'id': id,
       'customerPhone': customerPhone,
@@ -825,8 +802,8 @@ class WorkPostModel {
     };
   }
 
-  factory WorkPostModel.fromMap(String id, Map<dynamic, dynamic> map) {
-    final List<String> parsedPhotos = [];
+  factory WorkPostModel.fromMap(String id, Map map) {
+    final List parsedPhotos = [];
     final dynamic rawList = map['photoList'];
     if (rawList is List) {
       for (final item in rawList) {
@@ -889,7 +866,7 @@ class BidOfferModel {
     required this.createdAt,
   });
 
-  Map<String, dynamic> toMap() {
+  Map toMap() {
     return {
       'bidderPhone': bidderPhone,
       'bidderName': bidderName,
@@ -900,7 +877,7 @@ class BidOfferModel {
     };
   }
 
-  factory BidOfferModel.fromMap(String id, Map<dynamic, dynamic> map) {
+  factory BidOfferModel.fromMap(String id, Map map) {
     return BidOfferModel(
       id: id,
       bidderPhone: _normalizePhoneKey((map['bidderPhone'] ?? '').toString()),
@@ -917,7 +894,7 @@ class BidOfferModel {
   }
 }
 
-Future<void> _openWhatsAppContact(BuildContext context, String phone) async {
+Future _openWhatsAppContact(BuildContext context, String phone) async {
   final String wa = _cleanPhoneNumber(phone);
   if (wa.isEmpty) return;
   final Uri uri = Uri.parse('https://wa.me/$wa');
@@ -929,19 +906,16 @@ Future<void> _openWhatsAppContact(BuildContext context, String phone) async {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// गियर आइकन (⚙️) — Razorpay Live Key सेव करते ही गायब हो जाएगा
-/// ---------------------------------------------------------------------------
 class OneTimeRazorpayGearAction extends StatefulWidget {
   final VoidCallback? onSaved;
   const OneTimeRazorpayGearAction({super.key, this.onSaved});
 
   @override
-  State<OneTimeRazorpayGearAction> createState() =>
-      _OneTimeRazorpayGearActionState();
+  State createState() => _OneTimeRazorpayGearActionState();
 }
 
-class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
+class _OneTimeRazorpayGearActionState
+    extends State<OneTimeRazorpayGearAction> {
   bool _visible = false;
   bool _checked = false;
 
@@ -951,7 +925,7 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
     _loadState();
   }
 
-  Future<void> _loadState() async {
+  Future _loadState() async {
     final bool locked = await RazorpayKeyStore.isKeyLocked();
     if (!mounted) return;
     setState(() {
@@ -960,7 +934,7 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
     });
   }
 
-  Future<void> _openSetupDialog() async {
+  Future _openSetupDialog() async {
     final ctrl = TextEditingController();
     final bool? saved = await showDialog<bool>(
       context: context,
@@ -972,7 +946,7 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'एक बार सेव करने के बाद यह गियर आइकन हट जाएगा। कृपया अपनी Live Key ID (rzp_live_...) डालें।',
+              'एक बार सेव करने के बाद यह गियर आइकन हट जाएगा। कृपया अपनी Live Key ID डालें।',
               style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
@@ -994,7 +968,7 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
           ElevatedButton(
             onPressed: () async {
               final ok = await RazorpayKeyStore.saveAndHideGear(ctrl.text);
-              if (!ok) return;
+              if (ok != true) return;
               if (ctx.mounted) Navigator.pop(ctx, true);
             },
             child: const Text('सेव करें'),
@@ -1026,18 +1000,15 @@ class _OneTimeRazorpayGearActionState extends State<OneTimeRazorpayGearAction> {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// लोकल स्टोरेज में सेव पुराने काम देखने की स्क्रीन
-/// ---------------------------------------------------------------------------
 class LocalWorkHistoryScreen extends StatefulWidget {
   const LocalWorkHistoryScreen({super.key});
 
   @override
-  State<LocalWorkHistoryScreen> createState() => _LocalWorkHistoryScreenState();
+  State createState() => _LocalWorkHistoryScreenState();
 }
 
 class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
-  List> _items = [];
+  List _items = [];
   bool _loading = true;
 
   @override
@@ -1046,9 +1017,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
     _loadHistory();
   }
 
-  Future<void> _loadHistory() async {
-    final List> list =
-        await LocalWorkHistoryStore.getAllWorks();
+  Future _loadHistory() async {
+    final List list = await LocalWorkHistoryStore.getAllWorks();
     if (!mounted) return;
     setState(() {
       _items = list;
@@ -1077,7 +1047,9 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                   padding: const EdgeInsets.all(12),
                   itemCount: _items.length,
                   itemBuilder: (context, idx) {
-                    final item = _items[idx];
+                    final Map item = _items[idx] is Map
+                        ? _items[idx] as Map
+                        : {};
                     final post = WorkPostModel.fromMap(
                       (item['id'] ?? 'local_$idx').toString(),
                       item,
@@ -1163,7 +1135,7 @@ class EntryGateScreen extends StatefulWidget {
   const EntryGateScreen({super.key});
 
   @override
-  State<EntryGateScreen> createState() => _EntryGateScreenState();
+  State createState() => _EntryGateScreenState();
 }
 
 class _EntryGateScreenState extends State<EntryGateScreen> {
@@ -1177,7 +1149,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
     _checkUserAndSubscription();
   }
 
-  Future<void> _checkUserAndSubscription() async {
+  Future _checkUserAndSubscription() async {
     setState(() => _checking = true);
     await SubscriptionService.ensureTrialStartMs();
     await Future.delayed(const Duration(milliseconds: 200));
@@ -1194,13 +1166,12 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
             .child(phone)
             .get();
         if (snap.exists && snap.value is Map) {
-          userObj =
-              HubUserModel.fromMap(phone, snap.value as Map<dynamic, dynamic>);
+          userObj = HubUserModel.fromMap(phone, snap.value as Map);
         }
       } catch (_) {}
     }
 
-    final bool hasAccess = await SubscriptionService.hasActiveAccess();
+    final bool hasAccess = (await SubscriptionService.hasActiveAccess()) == true;
     if (!mounted) return;
 
     if (!hasAccess) {
@@ -1270,7 +1241,7 @@ class InitialTwoTabsScreen extends StatefulWidget {
   const InitialTwoTabsScreen({super.key});
 
   @override
-  State<InitialTwoTabsScreen> createState() => _InitialTwoTabsScreenState();
+  State createState() => _InitialTwoTabsScreenState();
 }
 
 class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
@@ -1282,8 +1253,8 @@ class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
     _checkAccess();
   }
 
-  Future<void> _checkAccess() async {
-    final active = await SubscriptionService.hasActiveAccess();
+  Future _checkAccess() async {
+    final active = (await SubscriptionService.hasActiveAccess()) == true;
     if (!mounted) return;
     setState(() => _hasAccess = active);
   }
@@ -1423,7 +1394,7 @@ class CreateIdScreen extends StatefulWidget {
   const CreateIdScreen({super.key, required this.selectedTab});
 
   @override
-  State<CreateIdScreen> createState() => _CreateIdScreenState();
+  State createState() => _CreateIdScreenState();
 }
 
 class _CreateIdScreenState extends State<CreateIdScreen> {
@@ -1443,8 +1414,8 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
     super.dispose();
   }
 
-  Future<void> _saveIdAndOpenDashboard() async {
-    if (!await SubscriptionService.hasActiveAccess()) {
+  Future _saveIdAndOpenDashboard() async {
+    if ((await SubscriptionService.hasActiveAccess()) != true) {
       if (!mounted) return;
       Navigator.pushReplacement(
         context,
@@ -1484,8 +1455,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
       final snap = await ref.get();
 
       if (snap.exists && snap.value is Map) {
-        final existing =
-            HubUserModel.fromMap(phoneKey, snap.value as Map<dynamic, dynamic>);
+        final existing = HubUserModel.fromMap(phoneKey, snap.value as Map);
         if (existing.password.isNotEmpty && existing.password != pass) {
           _err('इस मोबाइल नंबर के लिए पासवर्ड गलत है।');
           return;
@@ -1633,7 +1603,7 @@ class WorkBidsDashboardScreen extends StatefulWidget {
   const WorkBidsDashboardScreen({super.key, required this.currentUser});
 
   @override
-  State<WorkBidsDashboardScreen> createState() => _WorkBidsDashboardScreenState();
+  State createState() => _WorkBidsDashboardScreenState();
 }
 
 class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
@@ -1675,12 +1645,14 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     _refreshSubscriptionState();
   }
 
-  Future<void> _refreshSubscriptionState() async {
-    final bool active = await SubscriptionService.hasActiveAccess();
-    final bool paid = await SubscriptionService.hasPaidPlanActive();
-    final int daysLeft = await SubscriptionService.remainingTrialDays();
-    final bool warn = await SubscriptionService.shouldShowTrialWarning();
-    final String label = await SubscriptionService.statusLabel();
+  Future _refreshSubscriptionState() async {
+    final bool active = (await SubscriptionService.hasActiveAccess()) == true;
+    final bool paid = (await SubscriptionService.hasPaidPlanActive()) == true;
+    final int daysLeft =
+        ((await SubscriptionService.remainingTrialDays()) as int);
+    final bool warn =
+        (await SubscriptionService.shouldShowTrialWarning()) == true;
+    final String label = ((await SubscriptionService.statusLabel()).toString());
     if (!mounted) return;
     setState(() {
       _hasAccess = active;
@@ -1691,7 +1663,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     });
   }
 
-  Future<void> _triggerDirectRupees100Payment(HubUserModel me) async {
+  Future _triggerDirectRupees100Payment(HubUserModel me) async {
     await _checkout.openRupees100Gateway(
       context: context,
       phone: me.phone,
@@ -1699,9 +1671,10 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     );
   }
 
-  /// बिड कन्फ़र्म होने के 24 घंटे बाद ऑटोमैटिक डिलीट (और पहले लोकल में सुरक्षित)
-  Future<void> _purgeExpired24hPosts(List<WorkPostModel> allPosts) async {
-    for (final w in allPosts) {
+  Future _purgeExpired24hPosts(List allPosts) async {
+    for (final rawItem in allPosts) {
+      if (rawItem is! WorkPostModel) continue;
+      final w = rawItem;
       if (w.isExpired24Hours) {
         final String myPhone = _normalizePhoneKey(widget.currentUser.phone);
         if (myPhone == _normalizePhoneKey(w.customerPhone) ||
@@ -1727,7 +1700,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     );
   }
 
-  Future<void> _switchOrLogoutId() async {
+  Future _switchOrLogoutId() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPrefPhoneKey);
     if (!mounted) return;
@@ -1745,7 +1718,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     super.dispose();
   }
 
-  Future<void> _openPostWorkSheet(HubUserModel me) async {
+  Future _openPostWorkSheet(HubUserModel me) async {
     await _refreshSubscriptionState();
     if (!_hasAccess || !mounted) return;
 
@@ -1919,8 +1892,8 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
-                    final List<WorkPostModel> allFetched = [];
-                    final List<WorkPostModel> posts = [];
+                    final List allFetched = [];
+                    final List posts = [];
                     final raw = snapshot.data?.snapshot.value;
                     if (raw is Map) {
                       raw.forEach((k, v) {
@@ -1940,13 +1913,15 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       });
                     }
 
-                    if (allFetched.any((w) => w.isExpired24Hours)) {
+                    if (allFetched.any((w) => (w as WorkPostModel).isExpired24Hours)) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         _purgeExpired24hPosts(allFetched);
                       });
                     }
 
-                    posts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+                    posts.sort((a, b) => (b as WorkPostModel)
+                        .createdAt
+                        .compareTo((a as WorkPostModel).createdAt));
 
                     if (posts.isEmpty) {
                       return Center(
@@ -1985,7 +1960,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
                       itemCount: posts.length,
                       itemBuilder: (context, index) {
-                        final post = posts[index];
+                        final post = posts[index] as WorkPostModel;
                         final bool isFinal = post.status == 'FINALIZED';
                         return Card(
                           margin: const EdgeInsets.only(bottom: 12),
@@ -2183,7 +2158,7 @@ class PostWorkSheet extends StatefulWidget {
   });
 
   @override
-  State<PostWorkSheet> createState() => _PostWorkSheetState();
+  State createState() => _PostWorkSheetState();
 }
 
 class _PostWorkSheetState extends State<PostWorkSheet> {
@@ -2192,7 +2167,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
   final TextEditingController _budgetCtrl = TextEditingController();
   late final TextEditingController _addrCtrl;
 
-  final List<String> _photos = [];
+  final List _photos = [];
   bool _saving = false;
 
   @override
@@ -2210,8 +2185,8 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
     super.dispose();
   }
 
-  Future<void> _addPhotos() async {
-    final List<String> picked = await _pickMultipleImagesAsBase64();
+  Future _addPhotos() async {
+    final List picked = (await _pickMultipleImagesAsBase64()) as List;
     if (picked.isNotEmpty && mounted) {
       setState(() {
         _photos.addAll(picked);
@@ -2219,7 +2194,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
     }
   }
 
-  Future<void> _saveWork() async {
+  Future _saveWork() async {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2244,7 +2219,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
         title: title,
         description: _descCtrl.text.trim(),
         budgetHint: _budgetCtrl.text.trim(),
-        photoList: List<String>.from(_photos),
+        photoList: List.from(_photos),
         status: 'OPEN',
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -2330,7 +2305,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
                     );
                   }
 
-                  final String b64 = _photos[index];
+                  final String b64 = _photos[index].toString();
                   return Stack(
                     children: [
                       GestureDetector(
@@ -2448,7 +2423,7 @@ class WorkBidsDetailScreen extends StatefulWidget {
   });
 
   @override
-  State<WorkBidsDetailScreen> createState() => _WorkBidsDetailScreenState();
+  State createState() => _WorkBidsDetailScreenState();
 }
 
 class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
@@ -2480,8 +2455,8 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
     );
   }
 
-  Future<void> _placeBid() async {
-    final bool active = await SubscriptionService.hasActiveAccess();
+  Future _placeBid() async {
+    final bool active = (await SubscriptionService.hasActiveAccess()) == true;
     if (!active) {
       if (!mounted) return;
       Navigator.pushAndRemoveUntil(
@@ -2550,7 +2525,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
     }
   }
 
-  Future<void> _ownerConfirmBid(
+  Future _ownerConfirmBid(
     WorkPostModel currentWork,
     BidOfferModel chosenBid,
   ) async {
@@ -2699,7 +2674,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
                                 child: _buildBase64Thumb(
-                                  base64Str: work.photoList[pIdx],
+                                  base64Str: work.photoList[pIdx].toString(),
                                   width: 88,
                                   height: 88,
                                   fallback: Container(
@@ -2865,7 +2840,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
-                    final List<BidOfferModel> bids = [];
+                    final List bids = [];
                     final rawBids = bidSnap.data?.snapshot.value;
                     if (rawBids is Map) {
                       rawBids.forEach((k, v) {
@@ -2874,7 +2849,9 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                         }
                       });
                     }
-                    bids.sort((a, b) => a.bidAmount.compareTo(b.bidAmount));
+                    bids.sort((a, b) => (a as BidOfferModel)
+                        .bidAmount
+                        .compareTo((b as BidOfferModel).bidAmount));
 
                     if (bids.isEmpty) {
                       return const Center(
@@ -2886,7 +2863,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
                       itemCount: bids.length,
                       itemBuilder: (context, idx) {
-                        final bid = bids[idx];
+                        final bid = bids[idx] as BidOfferModel;
                         final bool isConfirmedBid = isFinalized &&
                             _normalizePhoneKey(work.finalBidderPhone) ==
                                 _normalizePhoneKey(bid.bidderPhone) &&
