@@ -8,25 +8,88 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:razorpay_flutter/razorpay_flutter.dart';
 
 const String kAppBrandName = 'Tile and Sanitary Hub';
 
 const String kTabDoWork = 'DO_WORK';
 const String kTabGetWorkDone = 'GET_WORK_DONE';
 
-const int kFreeTrialDays = 10;
-const int kTrialWarningDaysThreshold = 3;
-const int kMonthlyPlanRupees = 100;
-const int kMonthlyPlanDays = 30;
+// कमीशन दरें (₹100 सब्सक्रिप्शन / ट्रायल लॉक हटा दिया गया है)
+const double kWorkCommissionRate = 0.05; // प्रत्येक वर्क (काम) पर 5%
+const double kMaterialMinCommissionRate = 0.03; // मटेरियल न्यूनतम 3%
+const double kMaterialMidCommissionRate = 0.04; // मटेरियल मध्य 4%
+const double kMaterialMaxCommissionRate = 0.05; // मटेरियल अधिकतम 5%
+
 const int kAutoDeleteAfterFinalizedMs = 24 * 60 * 60 * 1000;
 
 const String kPrefPhoneKey = 'bid_hub_phone';
-const String kPrefTrialStartMs = 'trial_start_ms_v1';
-const String kPrefPaidUntilMs = 'paid_until_ms_v1';
-const String kPrefRazorpayKeyId = 'razorpay_live_key_id_v1';
-const String kPrefRazorpayKeyLocked = 'razorpay_live_key_locked_v1';
 const String kPrefLocalHistoryList = 'local_finalized_works_history_v1';
+
+// 3 रिटर्न प्रकार
+const String kReturnLeftover = 'LEFTOVER_RETURN'; // बचा हुआ माल रिटर्न
+const String kReturnDamage = 'DAMAGE_RETURN'; // डैमेज माल रिटर्न
+const String kReturnLocal = 'LOCAL_RETURN'; // लोकल माल रिटर्न
+
+class CommissionService {
+  /// मटेरियल के हिसाब से कमीशन दर (3% से 5%)
+  static double getMaterialRate(String materialType) {
+    final String s = materialType.trim().toLowerCase();
+    if (s.contains('cement') ||
+        s.contains('सीमेंट') ||
+        s.contains('sariya') ||
+        s.contains('सरिया') ||
+        s.contains('steel')) {
+      return kMaterialMinCommissionRate; // 3%
+    }
+    if (s.contains('pipe') ||
+        s.contains('पाइप') ||
+        s.contains('fitting') ||
+        s.contains('फ़िटिंग')) {
+      return kMaterialMidCommissionRate; // 4%
+    }
+    return kMaterialMaxCommissionRate; // 5% (टाइल, सैनिटरी, अन्य)
+  }
+
+  static String materialRateLabel(String materialType) {
+    return '${(getMaterialRate(materialType) * 100).toStringAsFixed(0)}%';
+  }
+
+  static String returnRuleLabel(String rule) {
+    switch (rule) {
+      case kReturnDamage:
+        return 'डैमेज माल रिटर्न';
+      case kReturnLocal:
+        return 'लोकल माल रिटर्न';
+      case kReturnLeftover:
+      default:
+        return 'बचा हुआ माल रिटर्न';
+    }
+  }
+
+  /// वर्क पर 5% + मटेरियल पर 3-5% कमीशन
+  static double calculateCommission({
+    required double workAmount,
+    double materialAmount = 0,
+    String materialType = 'टाइल / सैनिटरी',
+    double returnedMaterialAmount = 0,
+    String returnRule = kReturnLeftover,
+    bool sellerFaultOnDamage = false,
+  }) {
+    final double workComm = workAmount * kWorkCommissionRate;
+    final double matRate = getMaterialRate(materialType);
+
+    double effectiveMaterial = materialAmount;
+    if (returnRule == kReturnDamage && sellerFaultOnDamage) {
+      effectiveMaterial = materialAmount; // गाड़ी/दुकान की गलती पर कमीशन नहीं कटेगा
+    } else if (returnRule == kReturnLeftover) {
+      effectiveMaterial =
+          (materialAmount - returnedMaterialAmount).clamp(0, double.infinity);
+    }
+
+    final double matComm = effectiveMaterial * matRate;
+    return workComm + matComm;
+  }
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -79,449 +142,51 @@ class BidWorkHubApp extends StatelessWidget {
   }
 }
 
-class SubscriptionService {
-  static Future ensureTrialStartMs() async {
-    final prefs = await SharedPreferences.getInstance();
-    int? startMs = prefs.getInt(kPrefTrialStartMs);
-    if (startMs == null || startMs <= 0) {
-      startMs = DateTime.now().millisecondsSinceEpoch;
-      await prefs.setInt(kPrefTrialStartMs, startMs);
-    }
-    return startMs;
-  }
-
-  static Future getPaidUntilMs() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getInt(kPrefPaidUntilMs) ?? 0;
-  }
-
-  static Future activate30DaysPlan() async {
-    final prefs = await SharedPreferences.getInstance();
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int currentPaidUntil = prefs.getInt(kPrefPaidUntilMs) ?? 0;
-    final int baseMs = currentPaidUntil > nowMs ? currentPaidUntil : nowMs;
-    final int nextExpiry = baseMs + (kMonthlyPlanDays * 24 * 60 * 60 * 1000);
-    await prefs.setInt(kPrefPaidUntilMs, nextExpiry);
-  }
-
-  static Future hasPaidPlanActive() async {
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int paidUntil = await getPaidUntilMs();
-    return paidUntil > nowMs;
-  }
-
-  static Future hasActiveAccess() async {
-    if (await hasPaidPlanActive()) return true;
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int trialStart = await ensureTrialStartMs();
-    final int trialEnd = trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
-    return nowMs < trialEnd;
-  }
-
-  static Future remainingTrialDays() async {
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int trialStart = await ensureTrialStartMs();
-    final int trialEnd = trialStart + (kFreeTrialDays * 24 * 60 * 60 * 1000);
-    if (nowMs >= trialEnd) return 0;
-    final int diffMs = trialEnd - nowMs;
-    return (diffMs / (24 * 60 * 60 * 1000)).ceil().clamp(0, kFreeTrialDays);
-  }
-
-  static Future shouldShowTrialWarning() async {
-    if (await hasPaidPlanActive()) return false;
-    final int daysLeft = await remainingTrialDays();
-    return daysLeft > 0 && daysLeft <= kTrialWarningDaysThreshold;
-  }
-
-  static Future statusLabel() async {
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final int paidUntil = await getPaidUntilMs();
-    if (paidUntil > nowMs) {
-      final int daysLeft = ((paidUntil - nowMs) / (24 * 60 * 60 * 1000)).ceil();
-      return '₹100 प्लान चालू ($daysLeft दिन बाकी)';
-    }
-    final int trialDays = await remainingTrialDays();
-    if (trialDays > 0) {
-      return 'फ़्री ट्रायल ($trialDays/10 दिन बाकी)';
-    }
-    return '10 दिन ट्रायल समाप्त — पहले सब्सक्रिप्शन लें';
-  }
-}
-
-class RazorpayKeyStore {
-  static Future isKeyLocked() async {
-    final prefs = await SharedPreferences.getInstance();
-    final bool locked = prefs.getBool(kPrefRazorpayKeyLocked) ?? false;
-    final String key = (prefs.getString(kPrefRazorpayKeyId) ?? '').trim();
-    return locked && key.isNotEmpty;
-  }
-
-  static Future getKeyId() async {
-    final prefs = await SharedPreferences.getInstance();
-    return (prefs.getString(kPrefRazorpayKeyId) ?? '').trim();
-  }
-
-  static Future saveAndHideGear(String rawKeyId) async {
-    final String clean = rawKeyId.trim();
-    if (clean.isEmpty) return false;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(kPrefRazorpayKeyId, clean);
-    await prefs.setBool(kPrefRazorpayKeyLocked, true);
-    return true;
-  }
-}
-
 class LocalWorkHistoryStore {
-  static Future saveFinalizedWork(
-    Map workMap, {
+  static Future<void> saveFinalizedWork(
+    Map<String, dynamic> workMap, {
     required String roleTag,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final List rawList = prefs.getStringList(kPrefLocalHistoryList) ?? [];
+    final List<String> rawList =
+        prefs.getStringList(kPrefLocalHistoryList) ?? [];
 
     final String workId = (workMap['id'] ?? '').toString();
-    final Map entry = {
+    final Map<String, dynamic> entry = {
       ...workMap,
       'historyRole': roleTag,
       'savedLocallyAt': DateTime.now().millisecondsSinceEpoch,
     };
 
-    final List updated = [];
+    final List<String> updated = [];
     for (final itemStr in rawList) {
       try {
-        final decoded = jsonDecode(itemStr.toString());
+        final decoded = jsonDecode(itemStr);
         if (decoded is Map && workId.isNotEmpty && decoded['id'] == workId) {
           continue;
         }
       } catch (_) {}
-      updated.add(itemStr.toString());
+      updated.add(itemStr);
     }
 
     updated.insert(0, jsonEncode(entry));
-    final List typedStrings = List.castFrom(updated);
-    await prefs.setStringList(
-      kPrefLocalHistoryList,
-      typedStrings.map((e) => e.toString()).toList(),
-    );
+    await prefs.setStringList(kPrefLocalHistoryList, updated);
   }
 
-  static Future getAllWorks() async {
+  static Future<List>> getAllWorks() async {
     final prefs = await SharedPreferences.getInstance();
-    final List rawList = prefs.getStringList(kPrefLocalHistoryList) ?? [];
-    final List result = [];
+    final List<String> rawList =
+        prefs.getStringList(kPrefLocalHistoryList) ?? [];
+    final List> result = [];
     for (final itemStr in rawList) {
       try {
-        final decoded = jsonDecode(itemStr.toString());
+        final decoded = jsonDecode(itemStr);
         if (decoded is Map) {
-          result.add(Map.from(decoded));
+          result.add(Map<String, dynamic>.from(decoded));
         }
       } catch (_) {}
     }
     return result;
-  }
-}
-
-class DirectRazorpayCheckout {
-  final Razorpay _razorpay = Razorpay();
-  VoidCallback? _onSuccess;
-  void Function(String)? _onError;
-
-  void init({
-    required VoidCallback onSuccess,
-    void Function(String message)? onError,
-  }) {
-    _onSuccess = onSuccess;
-    _onError = onError;
-    _razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, _handleSuccess);
-    _razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, _handleError);
-    _razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, _handleExternalWallet);
-  }
-
-  void dispose() {
-    _razorpay.clear();
-  }
-
-  void _handleSuccess(PaymentSuccessResponse response) async {
-    await SubscriptionService.activate30DaysPlan();
-    _onSuccess?.call();
-  }
-
-  void _handleError(PaymentFailureResponse response) {
-    _onError?.call(response.message ?? 'पेमेंट पूरा नहीं हो सका।');
-  }
-
-  void _handleExternalWallet(ExternalWalletResponse response) {}
-
-  Future openRupees100Gateway({
-    required BuildContext context,
-    String phone = '',
-    String name = '',
-  }) async {
-    final String liveKey = await RazorpayKeyStore.getKeyId();
-    if (liveKey.isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'पहले गियर आइकन (⚙️) से Razorpay Live Key ID सेव करें।',
-            ),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-      return;
-    }
-
-    final options = {
-      'key': liveKey,
-      'amount': kMonthlyPlanRupees * 100,
-      'currency': 'INR',
-      'name': kAppBrandName,
-      'description': '₹100 / महीना (30 दिन सब्सक्रिप्शन)',
-      'prefill': {
-        'contact': phone,
-        'name': name,
-      },
-      'theme': {
-        'color': '#1E3A8A',
-      },
-    };
-
-    try {
-      _razorpay.open(options);
-    } catch (e) {
-      _onError?.call('पेमेंट गेटवे नहीं खुल सका: $e');
-    }
-  }
-}
-
-class SubscriptionLockedFullScreen extends StatefulWidget {
-  final HubUserModel? user;
-  final VoidCallback onUnlocked;
-
-  const SubscriptionLockedFullScreen({
-    super.key,
-    this.user,
-    required this.onUnlocked,
-  });
-
-  @override
-  State createState() => _SubscriptionLockedFullScreenState();
-}
-
-class _SubscriptionLockedFullScreenState
-    extends State<SubscriptionLockedFullScreen> {
-  final DirectRazorpayCheckout _checkout = DirectRazorpayCheckout();
-
-  @override
-  void initState() {
-    super.initState();
-    _checkout.init(
-      onSuccess: () {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('₹100 पेमेंट सफल! 30 दिन का सब्सक्रिप्शन चालू हो गया।'),
-            backgroundColor: Color(0xFF059669),
-          ),
-        );
-        widget.onUnlocked();
-      },
-      onError: (msg) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg), backgroundColor: Colors.red),
-        );
-      },
-    );
-  }
-
-  @override
-  void dispose() {
-    _checkout.dispose();
-    super.dispose();
-  }
-
-  Future _openHistory() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const LocalWorkHistoryScreen()),
-    );
-  }
-
-  Future _resetUserId() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(kPrefPhoneKey);
-    if (!mounted) return;
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const InitialTwoTabsScreen()),
-      (_) => false,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      child: Scaffold(
-        backgroundColor: const Color(0xFF0F172A),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF0F172A),
-          foregroundColor: Colors.white,
-          elevation: 0,
-          title: const Text(
-            kAppBrandName,
-            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
-          ),
-          actions: [
-            const OneTimeRazorpayGearAction(),
-            IconButton(
-              tooltip: 'पुराने काम (लोकल)',
-              onPressed: _openHistory,
-              icon: const Icon(Icons.history_rounded, color: Colors.white70),
-            ),
-            if (widget.user != null)
-              IconButton(
-                tooltip: 'ID बदलें',
-                onPressed: _resetUserId,
-                icon: const Icon(Icons.logout_rounded, color: Colors.white70),
-              ),
-          ],
-        ),
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: const Color(0xFFEF4444), width: 2),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                            color: const Color(0xFFEF4444), width: 1.5),
-                      ),
-                      child: const Icon(
-                        Icons.lock_rounded,
-                        size: 38,
-                        color: Color(0xFFDC2626),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Text(
-                        'चेतावनी: 10 दिन फ़्री ट्रायल पूरा हो गया',
-                        style: TextStyle(
-                          color: Color(0xFFB91C1C),
-                          fontWeight: FontWeight.w800,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text(
-                      'पहले सब्सक्रिप्शन लें, बाद में ऐप चलाएं',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    const Text(
-                      'आपका 10 दिन का फ़्री समय समाप्त हो चुका है। जब तक ₹100 / महीना (30 दिन) सब्सक्रिप्शन नहीं लिया जाएगा, तब तक ऐप के काम और बिड सेक्शन बंद रहेंगे।',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: Color(0xFF475569),
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF0FDF4),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFF86EFAC)),
-                      ),
-                      child: const Column(
-                        children: [
-                          Text(
-                            'मासिक प्लान: ₹100 / 30 दिन',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              color: Color(0xFF065F46),
-                            ),
-                          ),
-                          SizedBox(height: 4),
-                          Text(
-                            'पेमेंट होते ही पूरा ऐप तुरंत 30 दिन के लिए खुल जाएगा',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF047857),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF059669),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        onPressed: () => _checkout.openRupees100Gateway(
-                          context: context,
-                          phone: widget.user?.phone ?? '',
-                          name: widget.user?.name ?? '',
-                        ),
-                        icon: const Icon(Icons.payment_rounded, size: 22),
-                        label: const Text(
-                          '₹100 सब्सक्रिप्शन लें (पेमेंट खोलें)',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -537,18 +202,18 @@ Uint8List? _decodeBase64Image(String raw) {
   }
 }
 
-Future _pickMultipleImagesAsBase64() async {
+Future<List<String>> _pickMultipleImagesAsBase64() async {
   final ImagePicker picker = ImagePicker();
-  final List pickedList = await picker.pickMultiImage(
+  final List<XFile> pickedList = await picker.pickMultiImage(
     maxWidth: 800,
     imageQuality: 55,
   );
   if (pickedList.isEmpty) return [];
 
-  final List encoded = [];
+  final List<String> encoded = [];
   for (final xfile in pickedList) {
     try {
-      final Uint8List bytes = await (xfile as XFile).readAsBytes();
+      final Uint8List bytes = await xfile.readAsBytes();
       if (bytes.isNotEmpty) {
         encoded.add(base64Encode(bytes));
       }
@@ -579,7 +244,7 @@ Widget _buildBase64Thumb({
 
 void _openZoomablePhotosViewer({
   required BuildContext context,
-  required List photos,
+  required List<String> photos,
   int initialIndex = 0,
 }) {
   if (photos.isEmpty) return;
@@ -597,7 +262,7 @@ void _openZoomablePhotosViewer({
 }
 
 class _ZoomablePhotoGalleryScreen extends StatefulWidget {
-  final List photos;
+  final List<String> photos;
   final int initialIndex;
 
   const _ZoomablePhotoGalleryScreen({
@@ -606,7 +271,8 @@ class _ZoomablePhotoGalleryScreen extends StatefulWidget {
   });
 
   @override
-  State createState() => _ZoomablePhotoGalleryScreenState();
+  State<_ZoomablePhotoGalleryScreen> createState() =>
+      _ZoomablePhotoGalleryScreenState();
 }
 
 class _ZoomablePhotoGalleryScreenState
@@ -644,8 +310,7 @@ class _ZoomablePhotoGalleryScreenState
         itemCount: widget.photos.length,
         onPageChanged: (i) => setState(() => _currentIdx = i),
         itemBuilder: (context, index) {
-          final Uint8List? bytes =
-              _decodeBase64Image(widget.photos[index].toString());
+          final Uint8List? bytes = _decodeBase64Image(widget.photos[index]);
           if (bytes == null || bytes.isEmpty) {
             return const Center(
               child: Text('फ़ोटो नहीं खुल सकी',
@@ -711,7 +376,7 @@ class HubUserModel {
     required this.createdAt,
   });
 
-  Map toMap() {
+  Map<String, dynamic> toMap() {
     return {
       'phone': phone,
       'password': password,
@@ -724,7 +389,7 @@ class HubUserModel {
     };
   }
 
-  factory HubUserModel.fromMap(String key, Map map) {
+  factory HubUserModel.fromMap(String key, Map<dynamic, dynamic> map) {
     final String entryCat = (map['entryCategory'] ?? kTabGetWorkDone).toString();
     final bool bidder = map['canBid'] == true || entryCat == kTabDoWork;
 
@@ -752,7 +417,10 @@ class WorkPostModel {
   final String title;
   final String description;
   final String budgetHint;
-  final List photoList;
+  final String materialType;
+  final double materialAmount;
+  final String returnRule;
+  final List<String> photoList;
   final String status;
   final String finalBidderPhone;
   final String finalBidderName;
@@ -768,6 +436,9 @@ class WorkPostModel {
     required this.title,
     required this.description,
     required this.budgetHint,
+    this.materialType = 'टाइल / सैनिटरी',
+    this.materialAmount = 0,
+    this.returnRule = kReturnLeftover,
     required this.photoList,
     required this.status,
     this.finalBidderPhone = '',
@@ -777,7 +448,7 @@ class WorkPostModel {
     required this.createdAt,
   });
 
-  String get firstPhoto => photoList.isNotEmpty ? photoList.first.toString() : '';
+  String get firstPhoto => photoList.isNotEmpty ? photoList.first : '';
 
   bool get isExpired24Hours {
     if (status != 'FINALIZED' || finalizedAt <= 0) return false;
@@ -785,7 +456,7 @@ class WorkPostModel {
         kAutoDeleteAfterFinalizedMs;
   }
 
-  Map toMap() {
+  Map<String, dynamic> toMap() {
     return {
       'id': id,
       'customerPhone': customerPhone,
@@ -794,6 +465,9 @@ class WorkPostModel {
       'title': title,
       'description': description,
       'budgetHint': budgetHint,
+      'materialType': materialType,
+      'materialAmount': materialAmount,
+      'returnRule': returnRule,
       'photoList': photoList,
       'photoBase64': firstPhoto,
       'status': status,
@@ -805,8 +479,8 @@ class WorkPostModel {
     };
   }
 
-  factory WorkPostModel.fromMap(String id, Map map) {
-    final List parsedPhotos = [];
+  factory WorkPostModel.fromMap(String id, Map<dynamic, dynamic> map) {
+    final List<String> parsedPhotos = [];
     final dynamic rawList = map['photoList'];
     if (rawList is List) {
       for (final item in rawList) {
@@ -832,6 +506,11 @@ class WorkPostModel {
       title: (map['title'] ?? 'काम').toString(),
       description: (map['description'] ?? '').toString(),
       budgetHint: (map['budgetHint'] ?? '').toString(),
+      materialType: (map['materialType'] ?? 'टाइल / सैनिटरी').toString(),
+      materialAmount: (map['materialAmount'] is num)
+          ? (map['materialAmount'] as num).toDouble()
+          : double.tryParse(map['materialAmount']?.toString() ?? '0') ?? 0,
+      returnRule: (map['returnRule'] ?? kReturnLeftover).toString(),
       photoList: parsedPhotos,
       status: (map['status'] ?? 'OPEN').toString(),
       finalBidderPhone:
@@ -869,7 +548,7 @@ class BidOfferModel {
     required this.createdAt,
   });
 
-  Map toMap() {
+  Map<String, dynamic> toMap() {
     return {
       'bidderPhone': bidderPhone,
       'bidderName': bidderName,
@@ -880,7 +559,7 @@ class BidOfferModel {
     };
   }
 
-  factory BidOfferModel.fromMap(String id, Map map) {
+  factory BidOfferModel.fromMap(String id, Map<dynamic, dynamic> map) {
     return BidOfferModel(
       id: id,
       bidderPhone: _normalizePhoneKey((map['bidderPhone'] ?? '').toString()),
@@ -897,7 +576,7 @@ class BidOfferModel {
   }
 }
 
-Future _openWhatsAppContact(BuildContext context, String phone) async {
+Future<void> _openWhatsAppContact(BuildContext context, String phone) async {
   final String wa = _cleanPhoneNumber(phone);
   if (wa.isEmpty) return;
   final Uri uri = Uri.parse('https://wa.me/$wa');
@@ -909,109 +588,15 @@ Future _openWhatsAppContact(BuildContext context, String phone) async {
   }
 }
 
-class OneTimeRazorpayGearAction extends StatefulWidget {
-  final VoidCallback? onSaved;
-  const OneTimeRazorpayGearAction({super.key, this.onSaved});
-
-  @override
-  State createState() => _OneTimeRazorpayGearActionState();
-}
-
-class _OneTimeRazorpayGearActionState
-    extends State<OneTimeRazorpayGearAction> {
-  bool _visible = false;
-  bool _checked = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadState();
-  }
-
-  Future _loadState() async {
-    final bool locked = (await RazorpayKeyStore.isKeyLocked()) == true;
-    if (!mounted) return;
-    setState(() {
-      _visible = !locked;
-      _checked = true;
-    });
-  }
-
-  Future _openSetupDialog() async {
-    final ctrl = TextEditingController();
-    final bool? saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Razorpay Live Key सेट करें'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'एक बार सेव करने के बाद यह गियर आइकन हट जाएगा। कृपया अपनी Live Key ID डालें।',
-              style: TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: ctrl,
-              decoration: const InputDecoration(
-                labelText: 'Razorpay Key ID',
-                hintText: 'rzp_live_xxxxxxxxxxxx',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('रद्द करें'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final ok = await RazorpayKeyStore.saveAndHideGear(ctrl.text);
-              if (ok != true) return;
-              if (ctx.mounted) Navigator.pop(ctx, true);
-            },
-            child: const Text('सेव करें'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-
-    if (saved == true && mounted) {
-      setState(() => _visible = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Razorpay Live Key सेव हो गई — गियर आइकन हट गया।'),
-        ),
-      );
-      widget.onSaved?.call();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_checked || !_visible) return const SizedBox.shrink();
-    return IconButton(
-      tooltip: 'Razorpay Live Key सेट करें',
-      onPressed: _openSetupDialog,
-      icon: const Icon(Icons.settings_rounded, color: Color(0xFF1E3A8A)),
-    );
-  }
-}
-
 class LocalWorkHistoryScreen extends StatefulWidget {
   const LocalWorkHistoryScreen({super.key});
 
   @override
-  State createState() => _LocalWorkHistoryScreenState();
+  State<LocalWorkHistoryScreen> createState() => _LocalWorkHistoryScreenState();
 }
 
 class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
-  List _items = [];
+  List> _items = [];
   bool _loading = true;
 
   @override
@@ -1020,8 +605,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
     _loadHistory();
   }
 
-  Future _loadHistory() async {
-    final List list = (await LocalWorkHistoryStore.getAllWorks()) as List;
+  Future<void> _loadHistory() async {
+    final list = await LocalWorkHistoryStore.getAllWorks();
     if (!mounted) return;
     setState(() {
       _items = list;
@@ -1050,14 +635,17 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                   padding: const EdgeInsets.all(12),
                   itemCount: _items.length,
                   itemBuilder: (context, idx) {
-                    final Map item =
-                        _items[idx] is Map ? _items[idx] as Map : {};
+                    final item = _items[idx];
                     final post = WorkPostModel.fromMap(
                       (item['id'] ?? 'local_$idx').toString(),
                       item,
                     );
-                    final String roleTag =
-                        (item['historyRole'] ?? '').toString();
+                    final comm = CommissionService.calculateCommission(
+                      workAmount: post.finalAmount,
+                      materialAmount: post.materialAmount,
+                      materialType: post.materialType,
+                      returnRule: post.returnRule,
+                    );
                     return Card(
                       margin: const EdgeInsets.only(bottom: 12),
                       color: Colors.white,
@@ -1096,7 +684,7 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                                         ),
                                       ),
                                       Text(
-                                        'फाइनल राशि: ₹${post.finalAmount.toStringAsFixed(0)} • ${post.finalBidderName}',
+                                        'फाइनल राशि: ₹${post.finalAmount.toStringAsFixed(0)} • कमीशन: ₹${comm.toStringAsFixed(0)}',
                                         style: const TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w700,
@@ -1104,7 +692,7 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                                         ),
                                       ),
                                       Text(
-                                        'ग्राहक: ${post.customerName} (${post.customerPhone}) • ${post.customerAddress}',
+                                        'मटेरियल: ${post.materialType} (${CommissionService.materialRateLabel(post.materialType)}) • ${CommissionService.returnRuleLabel(post.returnRule)}',
                                         style: const TextStyle(
                                           fontSize: 12,
                                           color: Color(0xFF475569),
@@ -1115,14 +703,6 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                                 ),
                               ],
                             ),
-                            if (roleTag.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                'रिकॉर्ड प्रकार: $roleTag',
-                                style: const TextStyle(
-                                    fontSize: 11, color: Color(0xFF64748B)),
-                              ),
-                            ],
                           ],
                         ),
                       ),
@@ -1137,25 +717,18 @@ class EntryGateScreen extends StatefulWidget {
   const EntryGateScreen({super.key});
 
   @override
-  State createState() => _EntryGateScreenState();
+  State<EntryGateScreen> createState() => _EntryGateScreenState();
 }
 
 class _EntryGateScreenState extends State<EntryGateScreen> {
-  bool _checking = true;
-  bool _lockedBySubscription = false;
-  HubUserModel? _loadedUser;
-
   @override
   void initState() {
     super.initState();
-    _checkUserAndSubscription();
+    _checkUser();
   }
 
-  Future _checkUserAndSubscription() async {
-    setState(() => _checking = true);
-    await SubscriptionService.ensureTrialStartMs();
+  Future<void> _checkUser() async {
     await Future.delayed(const Duration(milliseconds: 200));
-
     final prefs = await SharedPreferences.getInstance();
     final phone = _normalizePhoneKey(prefs.getString(kPrefPhoneKey) ?? '');
     HubUserModel? userObj;
@@ -1173,18 +746,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
       } catch (_) {}
     }
 
-    final bool hasAccess = (await SubscriptionService.hasActiveAccess()) == true;
     if (!mounted) return;
-
-    if (!hasAccess) {
-      setState(() {
-        _loadedUser = userObj;
-        _lockedBySubscription = true;
-        _checking = false;
-      });
-      return;
-    }
-
     if (userObj != null) {
       Navigator.pushReplacement(
         context,
@@ -1203,69 +765,35 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_checking) {
-      return const Scaffold(
-        backgroundColor: Color(0xFF1E3A8A),
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.gavel_rounded, size: 62, color: Colors.white),
-              SizedBox(height: 12),
-              Text(
-                kAppBrandName,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 23,
-                  fontWeight: FontWeight.w900,
-                ),
+    return const Scaffold(
+      backgroundColor: Color(0xFF1E3A8A),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.gavel_rounded, size: 62, color: Colors.white),
+            SizedBox(height: 12),
+            Text(
+              kAppBrandName,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 23,
+                fontWeight: FontWeight.w900,
               ),
-              SizedBox(height: 18),
-              CircularProgressIndicator(color: Colors.white),
-            ],
-          ),
+            ),
+            SizedBox(height: 18),
+            CircularProgressIndicator(color: Colors.white),
+          ],
         ),
-      );
-    }
-
-    if (_lockedBySubscription) {
-      return SubscriptionLockedFullScreen(
-        user: _loadedUser,
-        onUnlocked: _checkUserAndSubscription,
-      );
-    }
-
-    return const InitialTwoTabsScreen();
+      ),
+    );
   }
 }
 
-class InitialTwoTabsScreen extends StatefulWidget {
+class InitialTwoTabsScreen extends StatelessWidget {
   const InitialTwoTabsScreen({super.key});
 
-  @override
-  State createState() => _InitialTwoTabsScreenState();
-}
-
-class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
-  bool _hasAccess = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _checkAccess();
-  }
-
-  Future _checkAccess() async {
-    final active = (await SubscriptionService.hasActiveAccess()) == true;
-    if (!mounted) return;
-    setState(() => _hasAccess = active);
-  }
-
   void _openCreateIdForm(BuildContext context, String tabType) {
-    if (!_hasAccess) {
-      setState(() {});
-      return;
-    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -1340,15 +868,8 @@ class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_hasAccess) {
-      return SubscriptionLockedFullScreen(onUnlocked: _checkAccess);
-    }
-
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(kAppBrandName),
-        actions: const [OneTimeRazorpayGearAction()],
-      ),
+      appBar: AppBar(title: const Text(kAppBrandName)),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(18),
@@ -1362,7 +883,7 @@ class _InitialTwoTabsScreenState extends State<InitialTwoTabsScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'खुली ID बनाएं — 10 दिन फ़्री ट्रायल और उसके बाद ₹100/महीना सब्सक्रिप्शन।',
+                'कोई सब्सक्रिप्शन नहीं — वर्क पर 5% और मटेरियल पर 3–5% कमीशन।',
                 style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
               ),
               const SizedBox(height: 24),
@@ -1396,7 +917,7 @@ class CreateIdScreen extends StatefulWidget {
   const CreateIdScreen({super.key, required this.selectedTab});
 
   @override
-  State createState() => _CreateIdScreenState();
+  State<CreateIdScreen> createState() => _CreateIdScreenState();
 }
 
 class _CreateIdScreenState extends State<CreateIdScreen> {
@@ -1416,22 +937,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
     super.dispose();
   }
 
-  Future _saveIdAndOpenDashboard() async {
-    if ((await SubscriptionService.hasActiveAccess()) != true) {
-      if (!mounted) return;
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => SubscriptionLockedFullScreen(
-            onUnlocked: () {
-              if (mounted) setState(() {});
-            },
-          ),
-        ),
-      );
-      return;
-    }
-
+  Future<void> _saveIdAndOpenDashboard() async {
     final String phoneKey = _normalizePhoneKey(_phoneCtrl.text.trim());
     final String pass = _passCtrl.text;
     final String addr = _addressCtrl.text.trim();
@@ -1457,7 +963,8 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
       final snap = await ref.get();
 
       if (snap.exists && snap.value is Map) {
-        final existing = HubUserModel.fromMap(phoneKey, snap.value as Map);
+        final existing =
+            HubUserModel.fromMap(phoneKey, snap.value as Map<dynamic, dynamic>);
         if (existing.password.isNotEmpty && existing.password != pass) {
           _err('इस मोबाइल नंबर के लिए पासवर्ड गलत है।');
           return;
@@ -1465,8 +972,9 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
       }
 
       final bool canBid = widget.selectedTab == kTabDoWork;
-      final String finalName =
-          name.isNotEmpty ? name : '${_tabTitle(widget.selectedTab)} ($phoneKey)';
+      final String finalName = name.isNotEmpty
+          ? name
+          : '${_tabTitle(widget.selectedTab)} ($phoneKey)';
 
       final profile = HubUserModel(
         phone: phoneKey,
@@ -1480,8 +988,6 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
       );
 
       await ref.set(profile.toMap());
-      await SubscriptionService.ensureTrialStartMs();
-
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(kPrefPhoneKey, phoneKey);
 
@@ -1510,10 +1016,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text('${_tabTitle(widget.selectedTab)} — ID बनाएं'),
-        actions: const [OneTimeRazorpayGearAction()],
-      ),
+      appBar: AppBar(title: Text('${_tabTitle(widget.selectedTab)} — ID बनाएं')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
@@ -1605,7 +1108,8 @@ class WorkBidsDashboardScreen extends StatefulWidget {
   const WorkBidsDashboardScreen({super.key, required this.currentUser});
 
   @override
-  State createState() => _WorkBidsDashboardScreenState();
+  State<WorkBidsDashboardScreen> createState() =>
+      _WorkBidsDashboardScreenState();
 }
 
 class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
@@ -1614,68 +1118,17 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
   final DatabaseReference _usersRef =
       FirebaseDatabase.instance.ref().child('bid_hub_users');
   final TextEditingController _searchCtrl = TextEditingController();
-  final DirectRazorpayCheckout _checkout = DirectRazorpayCheckout();
 
   String _search = '';
-  String _planStatusText = 'जांच रहे हैं...';
-  bool _hasAccess = true;
-  bool _hasPaidPlan = false;
-  int _trialDaysLeft = kFreeTrialDays;
-  bool _showWarning = false;
 
   @override
-  void initState() {
-    super.initState();
-    _checkout.init(
-      onSuccess: () async {
-        await _refreshSubscriptionState();
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('₹100 का पेमेंट सफल! 30 दिन का प्लान चालू हो गया।'),
-            backgroundColor: Color(0xFF059669),
-          ),
-        );
-      },
-      onError: (msg) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg), backgroundColor: Colors.red),
-        );
-      },
-    );
-    _refreshSubscriptionState();
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
-  Future _refreshSubscriptionState() async {
-    final bool active = (await SubscriptionService.hasActiveAccess()) == true;
-    final bool paid = (await SubscriptionService.hasPaidPlanActive()) == true;
-    final int daysLeft = ((await SubscriptionService.remainingTrialDays()) as int);
-    final bool warn =
-        (await SubscriptionService.shouldShowTrialWarning()) == true;
-    final String label = ((await SubscriptionService.statusLabel()).toString());
-    if (!mounted) return;
-    setState(() {
-      _hasAccess = active;
-      _hasPaidPlan = paid;
-      _trialDaysLeft = daysLeft;
-      _showWarning = warn;
-      _planStatusText = label;
-    });
-  }
-
-  Future _triggerDirectRupees100Payment(HubUserModel me) async {
-    await _checkout.openRupees100Gateway(
-      context: context,
-      phone: me.phone,
-      name: me.name,
-    );
-  }
-
-  Future _purgeExpired24hPosts(List allPosts) async {
-    for (final rawItem in allPosts) {
-      if (rawItem is! WorkPostModel) continue;
-      final w = rawItem;
+  Future<void> _purgeExpired24hPosts(List<WorkPostModel> allPosts) async {
+    for (final w in allPosts) {
       if (w.isExpired24Hours) {
         final String myPhone = _normalizePhoneKey(widget.currentUser.phone);
         if (myPhone == _normalizePhoneKey(w.customerPhone) ||
@@ -1701,7 +1154,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     );
   }
 
-  Future _switchOrLogoutId() async {
+  Future<void> _switchOrLogoutId() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPrefPhoneKey);
     if (!mounted) return;
@@ -1712,17 +1165,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
     );
   }
 
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    _checkout.dispose();
-    super.dispose();
-  }
-
-  Future _openPostWorkSheet(HubUserModel me) async {
-    await _refreshSubscriptionState();
-    if (!_hasAccess || !mounted) return;
-
+  void _openPostWorkSheet(HubUserModel me) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1739,13 +1182,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_hasAccess && !_hasPaidPlan) {
-      return SubscriptionLockedFullScreen(
-        user: widget.currentUser,
-        onUnlocked: _refreshSubscriptionState,
-      );
-    }
-
     return StreamBuilder<DatabaseEvent>(
       stream: _usersRef.child(widget.currentUser.phone).onValue,
       builder: (context, meSnap) {
@@ -1754,9 +1190,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
         if (rawMe is Map) {
           me = HubUserModel.fromMap(widget.currentUser.phone, rawMe);
         }
-
-        final bool isEndingSoonWarning =
-            _hasAccess && !_hasPaidPlan && _showWarning;
 
         return Scaffold(
           appBar: AppBar(
@@ -1768,7 +1201,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
                 ),
                 Text(
-                  '${me.name} • $_planStatusText',
+                  '${me.name} • वर्क 5% | मटेरियल 3–5%',
                   style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
@@ -1778,18 +1211,11 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
               ],
             ),
             actions: [
-              OneTimeRazorpayGearAction(onSaved: _refreshSubscriptionState),
               IconButton(
                 tooltip: 'पुराने काम (लोकल हिस्ट्री)',
                 onPressed: _openLocalHistory,
                 icon: const Icon(Icons.history_rounded,
                     color: Color(0xFF1E3A8A)),
-              ),
-              IconButton(
-                tooltip: '₹100/महीना पेमेंट गेटवे खोलें',
-                onPressed: () => _triggerDirectRupees100Payment(me),
-                icon: const Icon(Icons.workspace_premium_rounded,
-                    color: Color(0xFF059669)),
               ),
               IconButton(
                 tooltip: 'दूसरी ID बनाएं / बदलें',
@@ -1801,45 +1227,6 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
           ),
           body: Column(
             children: [
-              if (isEndingSoonWarning)
-                Container(
-                  width: double.infinity,
-                  color: const Color(0xFFFFFBEB),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.warning_amber_rounded,
-                        color: Color(0xFFD97706),
-                        size: 22,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'चेतावनी: फ़्री ट्रायल में सिर्फ़ $_trialDaysLeft दिन बाकी हैं! इसके बाद बिना ₹100 सब्सक्रिप्शन ऐप लॉक हो जाएगा।',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF92400E),
-                          ),
-                        ),
-                      ),
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF059669),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                        ),
-                        onPressed: () => _triggerDirectRupees100Payment(me),
-                        child: const Text('₹100 प्लान',
-                            style: TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                ),
               Container(
                 color: Colors.white,
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -1893,8 +1280,8 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
-                    final List allFetched = [];
-                    final List posts = [];
+                    final List<WorkPostModel> allFetched = [];
+                    final List<WorkPostModel> posts = [];
                     final raw = snapshot.data?.snapshot.value;
                     if (raw is Map) {
                       raw.forEach((k, v) {
@@ -1914,16 +1301,13 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       });
                     }
 
-                    if (allFetched
-                        .any((w) => (w as WorkPostModel).isExpired24Hours)) {
+                    if (allFetched.any((w) => w.isExpired24Hours)) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         _purgeExpired24hPosts(allFetched);
                       });
                     }
 
-                    posts.sort((a, b) => (b as WorkPostModel)
-                        .createdAt
-                        .compareTo((a as WorkPostModel).createdAt));
+                    posts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
                     if (posts.isEmpty) {
                       return Center(
@@ -1962,8 +1346,10 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
                       itemCount: posts.length,
                       itemBuilder: (context, index) {
-                        final post = posts[index] as WorkPostModel;
+                        final post = posts[index];
                         final bool isFinal = post.status == 'FINALIZED';
+                        final matRateStr =
+                            CommissionService.materialRateLabel(post.materialType);
                         return Card(
                           margin: const EdgeInsets.only(bottom: 12),
                           color: Colors.white,
@@ -2041,7 +1427,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                                   ),
                                                   child: Text(
                                                     isFinal
-                                                        ? 'डील फाइनल (24h में हटेगी)'
+                                                        ? 'डील फाइनल'
                                                         : 'बिड जारी',
                                                     style: TextStyle(
                                                       fontSize: 11,
@@ -2059,22 +1445,17 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                             ),
                                             const SizedBox(height: 2),
                                             Text(
-                                              'काम वाला: ${post.customerName} • ${post.photoList.length} फ़ोटो • ${post.customerAddress}',
+                                              '${post.customerName} • ${post.materialType} ($matRateStr)',
                                               style: const TextStyle(
                                                   fontSize: 12,
                                                   color: Color(0xFF475569)),
                                             ),
-                                            if (post.description.isNotEmpty) ...[
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                post.description,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                    fontSize: 13,
-                                                    color: Color(0xFF1E293B)),
-                                              ),
-                                            ],
+                                            Text(
+                                              'रिटर्न: ${CommissionService.returnRuleLabel(post.returnRule)} • ${post.customerAddress}',
+                                              style: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: Color(0xFF64748B)),
+                                            ),
                                           ],
                                         ),
                                       ),
@@ -2090,7 +1471,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: Text(
-                                        'कन्फ़र्म डील: ₹${post.finalAmount.toStringAsFixed(0)} (${post.finalBidderName}) • लोकल में सेव, 24 घंटे बाद ऑटो-हटेगी',
+                                        'कन्फ़र्म डील: ₹${post.finalAmount.toStringAsFixed(0)} (${post.finalBidderName}) • कमीशन: ₹${CommissionService.calculateCommission(workAmount: post.finalAmount, materialAmount: post.materialAmount, materialType: post.materialType, returnRule: post.returnRule).toStringAsFixed(0)}',
                                         style: const TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w700,
@@ -2104,9 +1485,7 @@ class _WorkBidsDashboardScreenState extends State<WorkBidsDashboardScreen> {
                                           MainAxisAlignment.spaceBetween,
                                       children: [
                                         Text(
-                                          post.budgetHint.isNotEmpty
-                                              ? 'अनुमान: ${post.budgetHint}'
-                                              : 'फ़ोटो ज़ूम देखें व बिड लगाएं',
+                                          'वर्क 5% + मटेरियल $matRateStr',
                                           style: const TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w700,
@@ -2160,16 +1539,19 @@ class PostWorkSheet extends StatefulWidget {
   });
 
   @override
-  State createState() => _PostWorkSheetState();
+  State<PostWorkSheet> createState() => _PostWorkSheetState();
 }
 
 class _PostWorkSheetState extends State<PostWorkSheet> {
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _descCtrl = TextEditingController();
   final TextEditingController _budgetCtrl = TextEditingController();
+  final TextEditingController _materialAmtCtrl = TextEditingController(text: '0');
   late final TextEditingController _addrCtrl;
 
-  final List _photos = [];
+  String _materialType = 'टाइल / सैनिटरी';
+  String _returnRule = kReturnLeftover;
+  final List<String> _photos = [];
   bool _saving = false;
 
   @override
@@ -2183,20 +1565,19 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
     _titleCtrl.dispose();
     _descCtrl.dispose();
     _budgetCtrl.dispose();
+    _materialAmtCtrl.dispose();
     _addrCtrl.dispose();
     super.dispose();
   }
 
-  Future _addPhotos() async {
-    final List picked = (await _pickMultipleImagesAsBase64()) as List;
+  Future<void> _addPhotos() async {
+    final List<String> picked = await _pickMultipleImagesAsBase64();
     if (picked.isNotEmpty && mounted) {
-      setState(() {
-        _photos.addAll(picked);
-      });
+      setState(() => _photos.addAll(picked));
     }
   }
 
-  Future _saveWork() async {
+  Future<void> _saveWork() async {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2211,6 +1592,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
     setState(() => _saving = true);
     try {
       final newRef = widget.worksRef.push();
+      final matAmt = double.tryParse(_materialAmtCtrl.text.trim()) ?? 0;
       final post = WorkPostModel(
         id: newRef.key ?? '',
         customerPhone: widget.currentUser.phone,
@@ -2221,7 +1603,10 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
         title: title,
         description: _descCtrl.text.trim(),
         budgetHint: _budgetCtrl.text.trim(),
-        photoList: List.from(_photos),
+        materialType: _materialType,
+        materialAmount: matAmt,
+        returnRule: _returnRule,
+        photoList: List<String>.from(_photos),
         status: 'OPEN',
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -2259,7 +1644,7 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
                     style:
                         TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                 Text(
-                  '${_photos.length} फ़ोटो चुनी (3–5 फ़ोटो डालें)',
+                  '${_photos.length} फ़ोटो चुनी',
                   style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -2294,20 +1679,18 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
                             Icon(Icons.add_photo_alternate_rounded,
                                 color: Color(0xFF1E3A8A), size: 28),
                             SizedBox(height: 4),
-                            Text(
-                              'फ़ोटो जोड़ें',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF1E3A8A)),
-                            ),
+                            Text('फ़ोटो जोड़ें',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF1E3A8A))),
                           ],
                         ),
                       ),
                     );
                   }
 
-                  final String b64 = _photos[index].toString();
+                  final String b64 = _photos[index];
                   return Stack(
                     children: [
                       GestureDetector(
@@ -2359,6 +1742,56 @@ class _PostWorkSheetState extends State<PostWorkSheet> {
                 labelText: 'काम क्या है? *',
                 border: OutlineInputBorder(),
               ),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              value: _materialType,
+              decoration: const InputDecoration(
+                labelText: 'मटेरियल प्रकार (कमीशन दर के अनुसार)',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                    value: 'सीमेंट / सरिया',
+                    child: Text('सीमेंट / सरिया (3% कमीशन)')),
+                DropdownMenuItem(
+                    value: 'पाइप / फ़िटिंग',
+                    child: Text('पाइप / फ़िटिंग (4% कमीशन)')),
+                DropdownMenuItem(
+                    value: 'टाइल / सैनिटरी',
+                    child: Text('टाइल / सैनिटरी (5% कमीशन)')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _materialType = v);
+              },
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _materialAmtCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'मटेरियल राशि (₹, वैकल्पिक)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              value: _returnRule,
+              decoration: const InputDecoration(
+                labelText: 'रिटर्न नियम',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                    value: kReturnLeftover, child: Text('बचा हुआ माल रिटर्न')),
+                DropdownMenuItem(
+                    value: kReturnDamage, child: Text('डैमेज माल रिटर्न')),
+                DropdownMenuItem(
+                    value: kReturnLocal, child: Text('लोकल माल रिटर्न')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _returnRule = v);
+              },
             ),
             const SizedBox(height: 10),
             TextField(
@@ -2425,7 +1858,7 @@ class WorkBidsDetailScreen extends StatefulWidget {
   });
 
   @override
-  State createState() => _WorkBidsDetailScreenState();
+  State<WorkBidsDetailScreen> createState() => _WorkBidsDetailScreenState();
 }
 
 class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
@@ -2457,32 +1890,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
     );
   }
 
-  Future _placeBid() async {
-    final bool active = (await SubscriptionService.hasActiveAccess()) == true;
-    if (!active) {
-      if (!mounted) return;
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(
-          builder: (_) => SubscriptionLockedFullScreen(
-            user: widget.currentUser,
-            onUnlocked: () {
-              if (!mounted) return;
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      WorkBidsDashboardScreen(currentUser: widget.currentUser),
-                ),
-              );
-            },
-          ),
-        ),
-        (_) => false,
-      );
-      return;
-    }
-
+  Future<void> _placeBid() async {
     final double? amount = double.tryParse(_bidAmountCtrl.text.trim());
     if (amount == null || amount <= 0) {
       if (!mounted) return;
@@ -2527,10 +1935,17 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
     }
   }
 
-  Future _ownerConfirmBid(
+  Future<void> _ownerConfirmBid(
     WorkPostModel currentWork,
     BidOfferModel chosenBid,
   ) async {
+    final commission = CommissionService.calculateCommission(
+      workAmount: chosenBid.bidAmount,
+      materialAmount: currentWork.materialAmount,
+      materialType: currentWork.materialType,
+      returnRule: currentWork.returnRule,
+    );
+
     final bool? ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2541,12 +1956,8 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
           children: [
             Text('काम: ${currentWork.title}'),
             Text('बिड अमाउंट: ₹${chosenBid.bidAmount.toStringAsFixed(0)}'),
+            Text('अनुमानित कमीशन: ₹${commission.toStringAsFixed(0)}'),
             Text('काम करने वाला: ${chosenBid.bidderName}'),
-            const SizedBox(height: 8),
-            const Text(
-              '• यह काम लोकल स्टोरेज में सेव हो जाएगा और कन्फ़र्म होने के 24 घंटे बाद यहाँ से ऑटोमैटिक हट जाएगा।',
-              style: TextStyle(fontSize: 12, color: Color(0xFF065F46)),
-            ),
           ],
         ),
         actions: [
@@ -2591,15 +2002,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
       finalizedMap,
       roleTag: 'काम डालने वाला (मालिक)',
     );
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-              'बिड कन्फ़र्म! ₹${chosenBid.bidAmount.toStringAsFixed(0)} फाइनल — 24 घंटे बाद पोस्ट ऑटोमैटिक हटेगी।'),
-        ),
-      );
-    }
   }
 
   @override
@@ -2614,19 +2016,8 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
         }
 
         final String myPhone = _normalizePhoneKey(widget.currentUser.phone);
-        final bool isOwner =
-            _normalizePhoneKey(work.customerPhone) == myPhone;
+        final bool isOwner = _normalizePhoneKey(work.customerPhone) == myPhone;
         final bool isFinalized = work.status == 'FINALIZED';
-
-        if (isFinalized &&
-            _normalizePhoneKey(work.finalBidderPhone) == myPhone) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            LocalWorkHistoryStore.saveFinalizedWork(
-              work.toMap(),
-              roleTag: 'काम करने वाला',
-            );
-          });
-        }
 
         return Scaffold(
           appBar: AppBar(title: Text(work.title)),
@@ -2640,25 +2031,17 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'काम वाला: ${work.customerName} • पता: ${work.customerAddress}',
+                      '${work.customerName} • ${work.materialType} (${CommissionService.materialRateLabel(work.materialType)})',
                       style: const TextStyle(
                           fontSize: 12, color: Color(0xFF475569)),
                     ),
-                    if (work.description.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(work.description,
-                          style: const TextStyle(fontSize: 14)),
-                    ],
+                    Text(
+                      'रिटर्न नियम: ${CommissionService.returnRuleLabel(work.returnRule)} • पता: ${work.customerAddress}',
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFF64748B)),
+                    ),
                     if (work.photoList.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        'काम की फ़ोटो (${work.photoList.length}) — ज़ूम करने के लिए फ़ोटो दबाएं:',
-                        style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF1E3A8A)),
-                      ),
-                      const SizedBox(height: 6),
                       SizedBox(
                         height: 88,
                         child: ListView.separated(
@@ -2676,7 +2059,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
                                 child: _buildBase64Thumb(
-                                  base64Str: work.photoList[pIdx].toString(),
+                                  base64Str: work.photoList[pIdx],
                                   width: 88,
                                   height: 88,
                                   fallback: Container(
@@ -2692,61 +2075,19 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                         ),
                       ),
                     ],
-                    if (isFinalized) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFECFDF5),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFF6EE7B7)),
+                    if (isFinalized &&
+                        work.finalBidderPhone.isNotEmpty &&
+                        _normalizePhoneKey(work.finalBidderPhone) != myPhone) ...[
+                      const SizedBox(height: 8),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF059669),
+                          foregroundColor: Colors.white,
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'कन्फ़र्म बिड (डील फाइनल — 24 घंटे बाद ऑटो-हटेगी)',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFF065F46)),
-                            ),
-                            Text(
-                                'फाइनल राशि: ₹${work.finalAmount.toStringAsFixed(0)} — ${work.finalBidderName}'),
-                            const SizedBox(height: 6),
-                            Text('ग्राहक/मालिक नंबर: ${work.customerPhone}'),
-                            Text(
-                                'काम करने वाले का नंबर: ${work.finalBidderPhone}'),
-                            const SizedBox(height: 6),
-                            if (work.finalBidderPhone.isNotEmpty &&
-                                _normalizePhoneKey(work.finalBidderPhone) !=
-                                    myPhone)
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF059669),
-                                  foregroundColor: Colors.white,
-                                ),
-                                onPressed: () => _openWhatsAppContact(
-                                    context, work.finalBidderPhone),
-                                icon: const Icon(Icons.chat_rounded, size: 18),
-                                label: const Text(
-                                    'काम करने वाले को WhatsApp करें'),
-                              ),
-                            if (work.customerPhone.isNotEmpty &&
-                                _normalizePhoneKey(work.customerPhone) !=
-                                    myPhone)
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF059669),
-                                  foregroundColor: Colors.white,
-                                ),
-                                onPressed: () => _openWhatsAppContact(
-                                    context, work.customerPhone),
-                                icon: const Icon(Icons.chat_rounded, size: 18),
-                                label: const Text('मालिक को WhatsApp करें'),
-                              ),
-                          ],
-                        ),
+                        onPressed: () =>
+                            _openWhatsAppContact(context, work.finalBidderPhone),
+                        icon: const Icon(Icons.chat_rounded, size: 18),
+                        label: const Text('काम करने वाले को WhatsApp करें'),
                       ),
                     ],
                   ],
@@ -2764,7 +2105,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       const Text(
-                        'अपनी बिड लगाएं (- / + से कम या ज्यादा करें)',
+                        'अपनी बिड लगाएं (वर्क पर 5% कमीशन)',
                         style: TextStyle(
                           fontWeight: FontWeight.w800,
                           color: Color(0xFF0F172A),
@@ -2776,7 +2117,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                           IconButton.filledTonal(
                             onPressed: () => _adjustBidBy(-_stepAmount),
                             icon: const Icon(Icons.remove_rounded),
-                            tooltip: '₹100 कम करें',
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -2795,7 +2135,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                           IconButton.filledTonal(
                             onPressed: () => _adjustBidBy(_stepAmount),
                             icon: const Icon(Icons.add_rounded),
-                            tooltip: '₹100 बढ़ाएं',
                           ),
                         ],
                       ),
@@ -2821,19 +2160,6 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                     ],
                   ),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    isOwner
-                        ? 'लगी हुई बिड्स (मालिक यहाँ से बिड कन्फ़र्म करें)'
-                        : 'लगी हुई बिड्स',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 15),
-                  ),
-                ),
-              ),
               Expanded(
                 child: StreamBuilder<DatabaseEvent>(
                   stream: _bidsRef.onValue,
@@ -2842,7 +2168,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
-                    final List bids = [];
+                    final List<BidOfferModel> bids = [];
                     final rawBids = bidSnap.data?.snapshot.value;
                     if (rawBids is Map) {
                       rawBids.forEach((k, v) {
@@ -2851,9 +2177,7 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                         }
                       });
                     }
-                    bids.sort((a, b) => (a as BidOfferModel)
-                        .bidAmount
-                        .compareTo((b as BidOfferModel).bidAmount));
+                    bids.sort((a, b) => a.bidAmount.compareTo(b.bidAmount));
 
                     if (bids.isEmpty) {
                       return const Center(
@@ -2862,10 +2186,10 @@ class _WorkBidsDetailScreenState extends State<WorkBidsDetailScreen> {
                     }
 
                     return ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
                       itemCount: bids.length,
                       itemBuilder: (context, idx) {
-                        final bid = bids[idx] as BidOfferModel;
+                        final bid = bids[idx];
                         final bool isConfirmedBid = isFinalized &&
                             _normalizePhoneKey(work.finalBidderPhone) ==
                                 _normalizePhoneKey(bid.bidderPhone) &&
