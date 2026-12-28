@@ -129,21 +129,21 @@ String _tabTitle(String tabType) =>
 
 class LocalWorkHistoryStore {
   static Future<void> saveFinalizedWork(
-    Map workMap, {
+    Map<String, dynamic> workMap, {
     required String roleTag,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final List<String> rawList =
-        prefs.getStringList(kPrefLocalHistoryList) ?? [];
+        prefs.getStringList(kPrefLocalHistoryList) ?? <String>[];
     final String workId = (workMap['id'] ?? '').toString();
 
-    final Map<String, dynamic> entry = {
-      ...Map<String, dynamic>.from(workMap),
+    final Map<String, dynamic> entry = <String, dynamic>{
+      ...workMap,
       'historyRole': roleTag,
       'savedLocallyAt': DateTime.now().millisecondsSinceEpoch,
     };
 
-    final List<String> updated = [];
+    final List<String> updated = <String>[];
     for (final itemStr in rawList) {
       try {
         final decoded = jsonDecode(itemStr);
@@ -161,12 +161,14 @@ class LocalWorkHistoryStore {
   static Future<List>> getAllWorks() async {
     final prefs = await SharedPreferences.getInstance();
     final List<String> rawList =
-        prefs.getStringList(kPrefLocalHistoryList) ?? [];
-    final List> result = [];
+        prefs.getStringList(kPrefLocalHistoryList) ?? <String>[];
+    final List> result = >[];
     for (final itemStr in rawList) {
       try {
         final decoded = jsonDecode(itemStr);
-        if (decoded is Map) result.add(Map<String, dynamic>.from(decoded));
+        if (decoded is Map) {
+          result.add(Map<String, dynamic>.from(decoded));
+        }
       } catch (_) {}
     }
     return result;
@@ -191,9 +193,9 @@ Future<List<String>> _pickMultipleImagesAsBase64() async {
     maxWidth: 960,
     imageQuality: 60,
   );
-  if (pickedList.isEmpty) return [];
+  if (pickedList.isEmpty) return <String>[];
 
-  final List<String> encoded = [];
+  final List<String> encoded = <String>[];
   for (final xfile in pickedList) {
     try {
       final Uint8List bytes = await xfile.readAsBytes();
@@ -336,7 +338,7 @@ class HubUserModel {
     required this.createdAt,
   });
 
-  Map<String, dynamic> toMap() => {
+  Map<String, dynamic> toMap() => <String, dynamic>{
         'phone': phone,
         'password': password,
         'address': address,
@@ -397,7 +399,7 @@ class LabourProfileModel {
     required this.createdAt,
   });
 
-  Map<String, dynamic> toMap() => {
+  Map<String, dynamic> toMap() => <String, dynamic>{
         'id': id,
         'name': name,
         'skill': skill,
@@ -465,7 +467,7 @@ class WorkPostModel {
         kAutoDeleteAfterFinalizedMs;
   }
 
-  Map<String, dynamic> toMap() => {
+  Map<String, dynamic> toMap() => <String, dynamic>{
         'id': id,
         'customerPhone': customerPhone,
         'customerName': customerName,
@@ -485,7 +487,7 @@ class WorkPostModel {
       };
 
   factory WorkPostModel.fromMap(String id, Map map) {
-    final List<String> parsedPhotos = [];
+    final List<String> parsedPhotos = <String>[];
     final rawList = map['photoList'];
     if (rawList is List) {
       for (final item in rawList) {
@@ -551,7 +553,7 @@ class BidOfferModel {
         bidAmount: bidAmount,
       );
 
-  Map<String, dynamic> toMap() => {
+  Map<String, dynamic> toMap() => <String, dynamic>{
         'bidderPhone': bidderPhone,
         'bidderName': bidderName,
         'bidderRole': bidderRole,
@@ -624,7 +626,10 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => userObj != null
-            ? EndoWorkDashboardScreen(currentUser: userObj, initialTabIndex: 0)
+            ? EndoWorkDashboardScreen(
+                currentUser: userObj,
+                initialTabIndex: userObj.canBid ? 0 : 1,
+              )
             : const InitialTwoTabsScreen(),
       ),
     );
@@ -814,7 +819,7 @@ class LocalWorkHistoryScreen extends StatefulWidget {
 }
 
 class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
-  List> _items = [];
+  List> _items = >[];
   bool _loading = true;
 
   @override
@@ -888,6 +893,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
   final _searchCtrl = TextEditingController();
 
   late int _selectedTab; // 0 = Work, 1 = Available (1-Click)
+  int _bulkLabourCount = 3; // 3 se 5 labour ek saath bulane ke liye
   String _searchQuery = '';
   bool _onlyMyWorks = false;
   bool _razorpayLocked = false;
@@ -923,7 +929,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
           .child(widget.currentUser.phone)
           .get();
       if (snap.exists && snap.value is Map && mounted) {
-        final u = HubUserModel.fromMap(widget.currentUser.phone, snap.value as Map);
+        final u =
+            HubUserModel.fromMap(widget.currentUser.phone, snap.value as Map);
         setState(() {
           _walletBalance = u.walletBalance;
           _lockedTokenBalance = u.lockedTokenBalance;
@@ -937,7 +944,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
         .ref()
         .child('bid_hub_users')
         .child(widget.currentUser.phone)
-        .update({
+        .update(<String, dynamic>{
       'walletBalance': _walletBalance,
       'lockedTokenBalance': _lockedTokenBalance,
     });
@@ -1034,11 +1041,24 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                 style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900),
               ),
               const SizedBox(height: 10),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'नाम *')),
-              TextField(controller: skillCtrl, decoration: const InputDecoration(labelText: 'काम (मिस्त्री / हेल्पर / प्लंबर)')),
-              TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'मोबाइल नंबर *')),
-              TextField(controller: areaCtrl, decoration: const InputDecoration(labelText: 'इलाका')),
-              TextField(controller: bhadaCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'भाड़ा (₹)')),
+              TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'नाम *')),
+              TextField(
+                  controller: skillCtrl,
+                  decoration: const InputDecoration(
+                      labelText: 'काम (मिस्त्री / हेल्पर / प्लंबर)')),
+              TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'मोबाइल नंबर *')),
+              TextField(
+                  controller: areaCtrl,
+                  decoration: const InputDecoration(labelText: 'इलाका')),
+              TextField(
+                  controller: bhadaCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'भाड़ा (₹)')),
               SwitchListTile(
                 title: const Text('अभी खाली (Available)'),
                 value: available,
@@ -1047,12 +1067,17 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
               const SizedBox(height: 10),
               ElevatedButton(
                 onPressed: () async {
-                  if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().length < 10) return;
+                  if (nameCtrl.text.trim().isEmpty ||
+                      phoneCtrl.text.trim().length < 10) {
+                    return;
+                  }
                   final ref = _labourRef.push();
                   final model = LabourProfileModel(
                     id: ref.key ?? '',
                     name: nameCtrl.text.trim(),
-                    skill: skillCtrl.text.trim().isEmpty ? 'लेबर' : skillCtrl.text.trim(),
+                    skill: skillCtrl.text.trim().isEmpty
+                        ? 'लेबर'
+                        : skillCtrl.text.trim(),
                     phone: _normalizePhoneKey(phoneCtrl.text.trim()),
                     area: areaCtrl.text.trim(),
                     bhadaRate: double.tryParse(bhadaCtrl.text.trim()) ?? 0,
@@ -1090,7 +1115,9 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     }
     setState(() => _walletBalance -= kInstantLabourCredit);
     await _saveWalletState();
-    await _labourRef.child(labour.id).update({'isAvailable': false});
+    await _labourRef
+        .child(labour.id)
+        .update(<String, dynamic>{'isAvailable': false});
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1102,6 +1129,51 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     if (labour.phone.isNotEmpty) {
       await _openWhatsAppContact(context, labour.phone);
     }
+  }
+
+  Future<void> _bookBulkLabour(List<LabourProfileModel> availableList) async {
+    final int count = _bulkLabourCount.clamp(3, 5);
+    if (availableList.length < count) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'अभी सिर्फ़ ${availableList.length} लेबर/मिस्त्री खाली हैं ($count चाहिए)।',
+          ),
+        ),
+      );
+      return;
+    }
+    final double creditNeeded = kInstantLabourCredit * count;
+    if (_walletBalance < creditNeeded) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'वॉलेट में ₹${creditNeeded.toStringAsFixed(0)} क्रेडिट कम है। टॉप-अप करें।',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final selected = availableList.take(count).toList();
+    double totalBhada = 0;
+    for (final l in selected) {
+      totalBhada += l.bhadaRate;
+      await _labourRef
+          .child(l.id)
+          .update(<String, dynamic>{'isAvailable': false});
+    }
+
+    setState(() => _walletBalance -= creditNeeded);
+    await _saveWalletState();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '$count लेबर/मिस्त्री बुक! क्रेडिट ₹${creditNeeded.toStringAsFixed(0)} + कुल भाड़ा ₹${totalBhada.toStringAsFixed(0)}।',
+        ),
+      ),
+    );
   }
 
   @override
@@ -1286,15 +1358,18 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
             if (v is Map) {
               final item = LabourProfileModel.fromMap(k.toString(), v);
               if (_searchQuery.isNotEmpty) {
-                final hay = '${item.name} ${item.skill} ${item.area}'.toLowerCase();
+                final hay =
+                    '${item.name} ${item.skill} ${item.area}'.toLowerCase();
                 if (!hay.contains(_searchQuery)) return;
               }
               list.add(item);
             }
           });
         }
-        final freeCount = list.where((e) => e.isAvailable).length;
+        final availableList = list.where((e) => e.isAvailable).toList();
+        final freeCount = availableList.length;
         final busyCount = list.length - freeCount;
+        final double bulkCredit = kInstantLabourCredit * _bulkLabourCount;
 
         return Column(
           children: [
@@ -1303,18 +1378,55 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
               color: const Color(0xFFECFDF5),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Text(
-                'खाली: $freeCount • काम पर: $busyCount • क्रेडिट: ₹20 + भाड़ा',
+                'खाली: $freeCount • काम पर: $busyCount • क्रेडिट: ₹20/लेबर + भाड़ा',
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   color: Color(0xFF065F46),
                 ),
               ),
             ),
+            Card(
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'एक साथ 3 से 5 लेबर/मिस्त्री बुलाएं:',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        for (final n in <int>[3, 4, 5]) ...[
+                          ChoiceChip(
+                            label: Text('$n लेबर'),
+                            selected: _bulkLabourCount == n,
+                            onSelected: (_) =>
+                                setState(() => _bulkLabourCount = n),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        const Spacer(),
+                        ElevatedButton(
+                          onPressed: () => _bookBulkLabour(availableList),
+                          child: Text(
+                            'बुक (₹${bulkCredit.toStringAsFixed(0)} + भाड़ा)',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
             Expanded(
               child: list.isEmpty
-                  ? const Center(child: Text('अभी कोई लेबर/मिस्त्री प्रोफ़ाइल नहीं है।'))
+                  ? const Center(
+                      child: Text('अभी कोई लेबर/मिस्त्री प्रोफ़ाइल नहीं है।'))
                   : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 90),
                       itemCount: list.length,
                       itemBuilder: (context, i) {
                         final l = list[i];
@@ -1323,7 +1435,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                           child: ListTile(
                             title: Text(
                               '${l.name} (${l.skill})',
-                              style: const TextStyle(fontWeight: FontWeight.w800),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w800),
                             ),
                             subtitle: Text(
                               '${l.area} • भाड़ा ₹${l.bhadaRate.toStringAsFixed(0)} • ${l.isAvailable ? "खाली" : "काम पर"}',
@@ -1419,18 +1532,14 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                           photos: p.photoList,
                           initialIndex: 0,
                         ),
-                        child: Stack(
-                          children: [
-                            _buildBase64Thumb(
-                              base64Str: p.firstPhoto,
-                              width: double.infinity,
-                              height: 220,
-                              fallback: const SizedBox(
-                                height: 180,
-                                child: Center(child: Icon(Icons.image, size: 48)),
-                              ),
-                            ),
-                          ],
+                        child: _buildBase64Thumb(
+                          base64Str: p.firstPhoto,
+                          width: double.infinity,
+                          height: 220,
+                          fallback: const SizedBox(
+                            height: 180,
+                            child: Center(child: Icon(Icons.image, size: 48)),
+                          ),
                         ),
                       ),
                     Padding(
@@ -1499,7 +1608,7 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
   final _titleCtrl = TextEditingController();
   final _addressCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
-  final List<String> _photos = [];
+  final List<String> _photos = <String>[];
   bool _saving = false;
 
   Future<void> _pickPhotos() async {
@@ -1661,13 +1770,13 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
       }
       return;
     }
-    await userRef.update({
+    await userRef.update(<String, dynamic>{
       'walletBalance': wallet - tokenAmt,
       'lockedTokenBalance': locked + tokenAmt,
     });
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    await widget.workRef.update({
+    await widget.workRef.update(<String, dynamic>{
       'status': 'FINALIZED',
       'finalBidderPhone': bid.bidderPhone,
       'finalBidderName': bid.bidderName,
@@ -1676,7 +1785,7 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
       'finalizedAt': nowMs,
     });
     await LocalWorkHistoryStore.saveFinalizedWork(
-      {
+      <String, dynamic>{
         ...widget.work.toMap(),
         'status': 'FINALIZED',
         'finalAmount': bid.bidAmount,
@@ -1697,15 +1806,17 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
           .child(widget.work.finalBidderPhone);
       final snap = await userRef.get();
       if (snap.exists && snap.value is Map) {
-        final u = HubUserModel.fromMap(widget.work.finalBidderPhone, snap.value as Map);
-        final nextLocked = (u.lockedTokenBalance - tokenAmt).clamp(0.0, double.infinity);
-        await userRef.update({
+        final u = HubUserModel.fromMap(
+            widget.work.finalBidderPhone, snap.value as Map);
+        final nextLocked =
+            (u.lockedTokenBalance - tokenAmt).clamp(0.0, double.infinity);
+        await userRef.update(<String, dynamic>{
           'walletBalance': u.walletBalance + tokenAmt,
           'lockedTokenBalance': nextLocked,
         });
       }
     }
-    await widget.workRef.update({'status': 'CANCELLED'});
+    await widget.workRef.update(<String, dynamic>{'status': 'CANCELLED'});
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1731,7 +1842,8 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
           if (isOwner && widget.work.status == 'FINALIZED')
             TextButton(
               onPressed: _cancelWorkAndRefundToken,
-              child: const Text('कैंसल', style: TextStyle(color: Color(0xFFDC2626))),
+              child: const Text('कैंसल',
+                  style: TextStyle(color: Color(0xFFDC2626))),
             ),
         ],
       ),
@@ -1756,7 +1868,8 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
                             textAlign: TextAlign.center,
                             keyboardType: TextInputType.number,
                             onChanged: (_) => setState(() {}),
-                            decoration: const InputDecoration(labelText: 'बिड (₹)'),
+                            decoration:
+                                const InputDecoration(labelText: 'बिड (₹)'),
                           ),
                         ),
                         IconButton.filledTonal(
