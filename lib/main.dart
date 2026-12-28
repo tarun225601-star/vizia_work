@@ -196,6 +196,23 @@ Uint8List? _decodeBase64Image(String raw) {
   }
 }
 
+Future _pickSingleImageAsBase64() async {
+  final picker = ImagePicker();
+  final xfile = await picker.pickImage(
+    source: ImageSource.gallery,
+    maxWidth: 720,
+    imageQuality: 60,
+  );
+  if (xfile == null) return '';
+  try {
+    final bytes = await xfile.readAsBytes();
+    if (bytes.isEmpty) return '';
+    return base64Encode(bytes);
+  } catch (_) {
+    return '';
+  }
+}
+
 Future _pickMultipleImagesAsBase64() async {
   final picker = ImagePicker();
   final pickedList = await picker.pickMultiImage(
@@ -322,6 +339,7 @@ class HubUserModel {
   final String entryCategory;
   final String roleTitle;
   final String name;
+  final String photoBase64;
   final bool canBid;
   final int completedWorks;
   final bool commissionCleared;
@@ -337,6 +355,7 @@ class HubUserModel {
     required this.entryCategory,
     required this.roleTitle,
     required this.name,
+    this.photoBase64 = '',
     required this.canBid,
     this.completedWorks = 0,
     this.commissionCleared = true,
@@ -353,6 +372,7 @@ class HubUserModel {
         'entryCategory': entryCategory,
         'roleTitle': roleTitle,
         'name': name,
+        'photoBase64': photoBase64,
         'canBid': canBid,
         'completedWorks': completedWorks,
         'commissionCleared': commissionCleared,
@@ -371,8 +391,9 @@ class HubUserModel {
       address: (map['address'] ?? '').toString(),
       entryCategory: entryCat,
       roleTitle:
-          (map['roleTitle'] ?? (bidder ? 'काम करने वाला' : 'मालिक')).toString(),
+          (map['roleTitle'] ?? (bidder ? 'मिस्त्री / लेबर' : 'मालिक')).toString(),
       name: (map['name'] ?? '').toString(),
+      photoBase64: (map['photoBase64'] ?? '').toString(),
       canBid: bidder,
       completedWorks: (map['completedWorks'] as num?)?.toInt() ?? 0,
       commissionCleared: map['commissionCleared'] != false,
@@ -385,51 +406,50 @@ class HubUserModel {
 }
 
 class LabourProfileModel {
-  final String id;
+  final String phoneId;
   final String name;
-  final String skill;
+  final String workType;
   final String phone;
-  final String area;
-  final double bhadaRate;
+  final String fullAddress;
+  final String photoBase64;
   final bool isAvailable;
-  final String ownerPhone;
   final int createdAt;
 
   LabourProfileModel({
-    required this.id,
+    required this.phoneId,
     required this.name,
-    required this.skill,
+    required this.workType,
     required this.phone,
-    required this.area,
-    required this.bhadaRate,
+    required this.fullAddress,
+    this.photoBase64 = '',
     required this.isAvailable,
-    required this.ownerPhone,
     required this.createdAt,
   });
 
   Map toMap() => {
-        'id': id,
+        'phoneId': phoneId,
         'name': name,
-        'skill': skill,
+        'workType': workType,
         'phone': phone,
-        'area': area,
-        'bhadaRate': bhadaRate,
+        'fullAddress': fullAddress,
+        'photoBase64': photoBase64,
         'isAvailable': isAvailable,
-        'ownerPhone': ownerPhone,
         'createdAt': createdAt,
       };
 
-  factory LabourProfileModel.fromMap(String id, Map map) => LabourProfileModel(
-        id: id,
-        name: (map['name'] ?? 'मिस्त्री').toString(),
-        skill: (map['skill'] ?? 'लेबर').toString(),
-        phone: _normalizePhoneKey((map['phone'] ?? '').toString()),
-        area: (map['area'] ?? '').toString(),
-        bhadaRate: (map['bhadaRate'] as num?)?.toDouble() ?? 0,
-        isAvailable: map['isAvailable'] != false,
-        ownerPhone: _normalizePhoneKey((map['ownerPhone'] ?? '').toString()),
-        createdAt: (map['createdAt'] as num?)?.toInt() ?? 0,
-      );
+  factory LabourProfileModel.fromMap(String key, Map map) {
+    final normPhone = _normalizePhoneKey((map['phone'] ?? key).toString());
+    return LabourProfileModel(
+      phoneId: normPhone,
+      name: (map['name'] ?? 'मिस्त्री').toString(),
+      workType: (map['workType'] ?? 'लेबर').toString(),
+      phone: normPhone,
+      fullAddress: (map['fullAddress'] ?? '').toString(),
+      photoBase64: (map['photoBase64'] ?? '').toString(),
+      isAvailable: map['isAvailable'] != false,
+      createdAt: (map['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class WorkPostModel {
@@ -665,12 +685,12 @@ class InitialTwoTabsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'Endo Work मार्केटप्लेस',
+              'तुम क्या काम करते हो?',
               style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 6),
             const Text(
-              'वर्क पर 5% टोकन क्रेडिट • कैंसल होने पर क्रेडिट वापस • 1-Click लेबर ₹20 + भाड़ा।',
+              'हर बंदे की प्रोफ़ाइल उसके मोबाइल नंबर की ID से बनेगी • वर्क 5% टोकन • 1-Click ₹20 क्रेडिट।',
               style: TextStyle(fontSize: 15, color: Color(0xFF475569)),
             ),
             const SizedBox(height: 28),
@@ -685,7 +705,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),
               child: const Text(
-                'Work (काम करना है / बिड लगाएं)',
+                'मिस्त्री / लेबर (काम करना है)',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
             ),
@@ -702,7 +722,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),
               child: const Text(
-                'Available / काम कराना है',
+                'मालिक / ठेकेदार (काम कराना है)',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
             ),
@@ -723,9 +743,18 @@ class CreateIdScreen extends StatefulWidget {
 class _CreateIdScreenState extends State<CreateIdScreen> {
   final _phoneCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
+  final _workTypeCtrl = TextEditingController(text: 'मिस्त्री');
   final _addressCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
+  String _photoBase64 = '';
   bool _saving = false;
+
+  Future _pickPhoto() async {
+    final p = await _pickSingleImageAsBase64();
+    if (p is String && p.isNotEmpty && mounted) {
+      setState(() => _photoBase64 = p);
+    }
+  }
 
   Future _saveId() async {
     final phoneKey = _normalizePhoneKey(_phoneCtrl.text.trim());
@@ -733,25 +762,52 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
     setState(() => _saving = true);
     try {
       final canBid = widget.selectedTab == kTabDoWork;
+      final nameVal = _nameCtrl.text.trim().isEmpty
+          ? '${canBid ? "मिस्त्री" : "मालिक"} ($phoneKey)'
+          : _nameCtrl.text.trim();
+      final workVal = _workTypeCtrl.text.trim().isEmpty
+          ? (canBid ? 'मिस्त्री' : 'मालिक')
+          : _workTypeCtrl.text.trim();
+      final addrVal = _addressCtrl.text.trim();
+
       final profile = HubUserModel(
         phone: phoneKey,
         password: _passCtrl.text,
-        address: _addressCtrl.text.trim(),
+        address: addrVal,
         entryCategory: widget.selectedTab,
-        roleTitle: canBid ? 'काम करने वाला' : 'मालिक',
-        name: _nameCtrl.text.trim().isEmpty
-            ? '${canBid ? "मिस्त्री" : "मालिक"} ($phoneKey)'
-            : _nameCtrl.text.trim(),
+        roleTitle: workVal,
+        name: nameVal,
+        photoBase64: _photoBase64,
         canBid: canBid,
         walletBalance: 500,
         lockedTokenBalance: 0,
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
+
       await FirebaseDatabase.instance
           .ref()
           .child('bid_hub_users')
           .child(phoneKey)
           .set(profile.toMap());
+
+      if (canBid) {
+        final labourProfile = LabourProfileModel(
+          phoneId: phoneKey,
+          name: nameVal,
+          workType: workVal,
+          phone: phoneKey,
+          fullAddress: addrVal,
+          photoBase64: _photoBase64,
+          isAvailable: true,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        await FirebaseDatabase.instance
+            .ref()
+            .child('labour_profiles')
+            .child(phoneKey)
+            .set(labourProfile.toMap());
+      }
+
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(kPrefPhoneKey, phoneKey);
       if (!mounted) return;
@@ -773,35 +829,62 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canBid = widget.selectedTab == kTabDoWork;
     return Scaffold(
       appBar: AppBar(title: Text('${_tabTitle(widget.selectedTab)} — ID')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Center(
+            child: GestureDetector(
+              onTap: _pickPhoto,
+              child: CircleAvatar(
+                radius: 46,
+                backgroundColor: const Color(0xFFE2E8F0),
+                child: _photoBase64.isEmpty
+                    ? const Icon(Icons.camera_alt_rounded, size: 32)
+                    : ClipOval(
+                        child: _buildBase64Thumb(
+                          base64Str: _photoBase64,
+                          width: 92,
+                          height: 92,
+                          fallback: const Icon(Icons.person, size: 36),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Center(child: Text('फ़ोटो लगाने के लिए टैप करें')),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(labelText: 'नाम *'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _workTypeCtrl,
+            decoration: InputDecoration(
+              labelText: canBid ? 'तुम क्या काम करते हो? *' : 'काम / भूमिका',
+            ),
+          ),
+          const SizedBox(height: 10),
           TextField(
             controller: _phoneCtrl,
             keyboardType: TextInputType.phone,
-            style: const TextStyle(fontSize: 17),
-            decoration: const InputDecoration(labelText: 'मोबाइल नंबर *'),
+            decoration: const InputDecoration(labelText: 'मोबाइल नंबर (ID) *'),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _passCtrl,
             obscureText: true,
-            style: const TextStyle(fontSize: 17),
             decoration: const InputDecoration(labelText: 'पासवर्ड *'),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _addressCtrl,
-            style: const TextStyle(fontSize: 17),
-            decoration: const InputDecoration(labelText: 'इलाका / पता *'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _nameCtrl,
-            style: const TextStyle(fontSize: 17),
-            decoration: const InputDecoration(labelText: 'नाम'),
+            maxLines: 2,
+            decoration: const InputDecoration(labelText: 'पूरा पता (Full Address) *'),
           ),
           const SizedBox(height: 20),
           ElevatedButton(
@@ -810,7 +893,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
               padding: const EdgeInsets.symmetric(vertical: 15),
             ),
             child: const Text(
-              'ID बनाएं और आगे बढ़ें',
+              'ID व प्रोफ़ाइल बनाएं',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
@@ -1020,13 +1103,23 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     );
   }
 
-  Future _openCreateLabourSheet() async {
-    final nameCtrl = TextEditingController();
-    final skillCtrl = TextEditingController(text: 'मिस्त्री');
-    final phoneCtrl = TextEditingController();
-    final areaCtrl = TextEditingController(text: widget.currentUser.address);
-    final bhadaCtrl = TextEditingController(text: '150');
-    var available = true;
+  Future _openLabourProfileEditor({LabourProfileModel? existing}) async {
+    final myPhone = _normalizePhoneKey(widget.currentUser.phone);
+    final phoneCtrl = TextEditingController(
+      text: existing != null ? existing.phone : myPhone,
+    );
+    final nameCtrl = TextEditingController(
+      text: existing != null ? existing.name : widget.currentUser.name,
+    );
+    final workTypeCtrl = TextEditingController(
+      text: existing != null ? existing.workType : widget.currentUser.roleTitle,
+    );
+    final addressCtrl = TextEditingController(
+      text: existing != null ? existing.fullAddress : widget.currentUser.address,
+    );
+    var photoBase64 =
+        existing != null ? existing.photoBase64 : widget.currentUser.photoBase64;
+    var available = existing != null ? existing.isAvailable : true;
 
     await showModalBottomSheet(
       context: context,
@@ -1039,73 +1132,118 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
             right: 16,
             top: 18,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'नई लेबर / मिस्त्री प्रोफ़ाइल बनाएं',
-                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 10),
-              TextField(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  existing == null
+                      ? 'प्रोफ़ाइल बनाएं (नंबर ID)'
+                      : 'प्रोफ़ाइल एडिट करें (${existing.phoneId})',
+                  style: const TextStyle(
+                      fontSize: 19, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 10),
+                Center(
+                  child: GestureDetector(
+                    onTap: () async {
+                      final picked = await _pickSingleImageAsBase64();
+                      if (picked is String && picked.isNotEmpty) {
+                        setModalState(() => photoBase64 = picked);
+                      }
+                    },
+                    child: CircleAvatar(
+                      radius: 40,
+                      backgroundColor: const Color(0xFFE2E8F0),
+                      child: photoBase64.isEmpty
+                          ? const Icon(Icons.camera_alt_rounded, size: 28)
+                          : ClipOval(
+                              child: _buildBase64Thumb(
+                                base64Str: photoBase64,
+                                width: 80,
+                                height: 80,
+                                fallback: const Icon(Icons.person),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
                   controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'नाम *')),
-              TextField(
-                  controller: skillCtrl,
-                  decoration: const InputDecoration(
-                      labelText: 'काम (मिस्त्री / हेल्पर / प्लंबर)')),
-              TextField(
+                  decoration: const InputDecoration(labelText: 'नाम *'),
+                ),
+                TextField(
+                  controller: workTypeCtrl,
+                  decoration:
+                      const InputDecoration(labelText: 'तुम क्या काम करते हो? *'),
+                ),
+                TextField(
                   controller: phoneCtrl,
+                  enabled: existing == null,
                   keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(labelText: 'मोबाइल नंबर *')),
-              TextField(
-                  controller: areaCtrl,
-                  decoration: const InputDecoration(labelText: 'इलाका')),
-              TextField(
-                  controller: bhadaCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'भाड़ा (₹)')),
-              SwitchListTile(
-                title: const Text('अभी खाली (Available)'),
-                value: available,
-                onChanged: (v) => setModalState(() => available = v),
-              ),
-              const SizedBox(height: 10),
-              ElevatedButton(
-                onPressed: () async {
-                  if (nameCtrl.text.trim().isEmpty ||
-                      phoneCtrl.text.trim().length < 10) {
-                    return;
-                  }
-                  final ref = _labourRef.push();
-                  final model = LabourProfileModel(
-                    id: ref.key ?? '',
-                    name: nameCtrl.text.trim(),
-                    skill: skillCtrl.text.trim().isEmpty
-                        ? 'लेबर'
-                        : skillCtrl.text.trim(),
-                    phone: _normalizePhoneKey(phoneCtrl.text.trim()),
-                    area: areaCtrl.text.trim(),
-                    bhadaRate: double.tryParse(bhadaCtrl.text.trim()) ?? 0,
-                    isAvailable: available,
-                    ownerPhone: widget.currentUser.phone,
-                    createdAt: DateTime.now().millisecondsSinceEpoch,
-                  );
-                  await ref.set(model.toMap());
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
-                child: const Text('प्रोफ़ाइल सेव करें'),
-              ),
-            ],
+                  decoration:
+                      const InputDecoration(labelText: 'मोबाइल नंबर (ID) *'),
+                ),
+                TextField(
+                  controller: addressCtrl,
+                  maxLines: 2,
+                  decoration:
+                      const InputDecoration(labelText: 'पूरा पता (Full Address) *'),
+                ),
+                SwitchListTile(
+                  title: const Text('अभी खाली (Available)'),
+                  value: available,
+                  onChanged: (v) => setModalState(() => available = v),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton(
+                  onPressed: () async {
+                    final phoneId = _normalizePhoneKey(phoneCtrl.text.trim());
+                    if (nameCtrl.text.trim().isEmpty || phoneId.length < 10) {
+                      return;
+                    }
+                    final model = LabourProfileModel(
+                      phoneId: phoneId,
+                      name: nameCtrl.text.trim(),
+                      workType: workTypeCtrl.text.trim().isEmpty
+                          ? 'लेबर'
+                          : workTypeCtrl.text.trim(),
+                      phone: phoneId,
+                      fullAddress: addressCtrl.text.trim(),
+                      photoBase64: photoBase64,
+                      isAvailable: available,
+                      createdAt: existing?.createdAt ??
+                          DateTime.now().millisecondsSinceEpoch,
+                    );
+                    await _labourRef.child(phoneId).set(model.toMap());
+                    if (phoneId == myPhone) {
+                      await FirebaseDatabase.instance
+                          .ref()
+                          .child('bid_hub_users')
+                          .child(myPhone)
+                          .update({
+                        'name': model.name,
+                        'roleTitle': model.workType,
+                        'address': model.fullAddress,
+                        'photoBase64': model.photoBase64,
+                      });
+                    }
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('सेव करें'),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Future _deleteLabourProfile(String id) async {
-    await _labourRef.child(id).remove();
+  Future _deleteLabourProfile(String phoneId) async {
+    await _labourRef.child(phoneId).remove();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('प्रोफ़ाइल डिलीट हो गई।')),
@@ -1113,7 +1251,6 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
   }
 
   Future _bookLabourOneClick(LabourProfileModel labour) async {
-    final totalCost = kInstantLabourCredit + labour.bhadaRate;
     if (_walletBalance < kInstantLabourCredit) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('वॉलेट में ₹20 क्रेडिट कम है। टॉप-अप करें।')),
@@ -1122,12 +1259,12 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     }
     setState(() => _walletBalance -= kInstantLabourCredit);
     await _saveWalletState();
-    await _labourRef.child(labour.id).update({'isAvailable': false});
+    await _labourRef.child(labour.phoneId).update({'isAvailable': false});
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '${labour.name} बुक हो गया! ₹20 क्रेडिट कटा + भाड़ा ₹${labour.bhadaRate.toStringAsFixed(0)} (कुल ₹${totalCost.toStringAsFixed(0)})।',
+          '${labour.name} बुक हो गया! ₹20 क्रेडिट कटा।',
         ),
       ),
     );
@@ -1161,11 +1298,9 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     }
 
     final selected = availableList.take(count).toList();
-    double totalBhada = 0;
     for (final l in selected) {
       final item = l as LabourProfileModel;
-      totalBhada += item.bhadaRate;
-      await _labourRef.child(item.id).update({'isAvailable': false});
+      await _labourRef.child(item.phoneId).update({'isAvailable': false});
     }
 
     setState(() => _walletBalance -= creditNeeded);
@@ -1174,7 +1309,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '$count लेबर/मिस्त्री बुक! क्रेडिट ₹${creditNeeded.toStringAsFixed(0)} + कुल भाड़ा ₹${totalBhada.toStringAsFixed(0)}।',
+          '$count लेबर/मिस्त्री बुक! क्रेडिट ₹${creditNeeded.toStringAsFixed(0)} कटा।',
         ),
       ),
     );
@@ -1296,7 +1431,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                   decoration: InputDecoration(
                     hintText: _selectedTab == 0
                         ? 'काम या इलाका खोजें...'
-                        : 'मिस्त्री / लेबर या इलाका खोजें...',
+                        : 'नाम, काम या पता खोजें...',
                     prefixIcon: const Icon(Icons.search_rounded),
                     filled: true,
                     fillColor: const Color(0xFFF1F5F9),
@@ -1344,14 +1479,15 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                 )
               : null)
           : FloatingActionButton.extended(
-              onPressed: _openCreateLabourSheet,
+              onPressed: () => _openLabourProfileEditor(),
               icon: const Icon(Icons.person_add_alt_1_rounded),
-              label: const Text('मिस्त्री जोड़ें'),
+              label: const Text('मेरी प्रोफ़ाइल'),
             ),
     );
   }
 
   Widget _buildAvailableLabourTab() {
+    final myPhone = _normalizePhoneKey(widget.currentUser.phone);
     return StreamBuilder(
       stream: _labourRef.onValue,
       builder: (context, snap) {
@@ -1363,7 +1499,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
               final item = LabourProfileModel.fromMap(k.toString(), v);
               if (_searchQuery.isNotEmpty) {
                 final hay =
-                    '${item.name} ${item.skill} ${item.area}'.toLowerCase();
+                    '${item.name} ${item.workType} ${item.fullAddress} ${item.phone}'
+                        .toLowerCase();
                 if (!hay.contains(_searchQuery)) return;
               }
               list.add(item);
@@ -1383,7 +1520,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
               color: const Color(0xFFECFDF5),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Text(
-                'खाली: $freeCount • काम पर: $busyCount • क्रेडिट: ₹20/लेबर + भाड़ा',
+                'खाली: $freeCount • काम पर: $busyCount • क्रेडिट: ₹20/लेबर',
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   color: Color(0xFF065F46),
@@ -1417,7 +1554,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                         ElevatedButton(
                           onPressed: () => _bookBulkLabour(availableList),
                           child: Text(
-                            'बुक (₹${bulkCredit.toStringAsFixed(0)} + भाड़ा)',
+                            'बुक (₹${bulkCredit.toStringAsFixed(0)})',
                           ),
                         ),
                       ],
@@ -1435,17 +1572,33 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                       itemCount: list.length,
                       itemBuilder: (context, i) {
                         final l = list[i] as LabourProfileModel;
+                        final canEdit = l.phoneId == myPhone;
                         return Card(
                           margin: const EdgeInsets.only(bottom: 10),
                           child: ListTile(
+                            leading: CircleAvatar(
+                              radius: 24,
+                              backgroundColor: const Color(0xFFE2E8F0),
+                              child: l.photoBase64.isEmpty
+                                  ? const Icon(Icons.person)
+                                  : ClipOval(
+                                      child: _buildBase64Thumb(
+                                        base64Str: l.photoBase64,
+                                        width: 48,
+                                        height: 48,
+                                        fallback: const Icon(Icons.person),
+                                      ),
+                                    ),
+                            ),
                             title: Text(
-                              '${l.name} (${l.skill})',
+                              '${l.name} • ${l.workType}',
                               style:
                                   const TextStyle(fontWeight: FontWeight.w800),
                             ),
                             subtitle: Text(
-                              '${l.area} • भाड़ा ₹${l.bhadaRate.toStringAsFixed(0)} • ${l.isAvailable ? "खाली" : "काम पर"}',
+                              'ID: ${l.phoneId}\n${l.fullAddress} • ${l.isAvailable ? "खाली" : "काम पर"}',
                             ),
+                            isThreeLine: true,
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -1454,11 +1607,20 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                                     onPressed: () => _bookLabourOneClick(l),
                                     child: const Text('1-Click'),
                                   ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete_outline_rounded,
-                                      color: Color(0xFFDC2626)),
-                                  onPressed: () => _deleteLabourProfile(l.id),
-                                ),
+                                if (canEdit)
+                                  IconButton(
+                                    icon: const Icon(Icons.edit_rounded,
+                                        color: Color(0xFF0F172A)),
+                                    onPressed: () =>
+                                        _openLabourProfileEditor(existing: l),
+                                  ),
+                                if (canEdit)
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline_rounded,
+                                        color: Color(0xFFDC2626)),
+                                    onPressed: () =>
+                                        _deleteLabourProfile(l.phoneId),
+                                  ),
                               ],
                             ),
                           ),
