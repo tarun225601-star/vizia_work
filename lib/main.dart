@@ -462,7 +462,8 @@ class WorkPostModel {
   final String title;
   final String description;
     
-  final double estimatedBudget;
+    final double estimatedBudget = 0;
+  
   final String budgetHint;
   final List photoList;
   final String status;
