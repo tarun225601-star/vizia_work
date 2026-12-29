@@ -461,6 +461,8 @@ class WorkPostModel {
   final String customerAddress;
   final String title;
   final String description;
+    
+  final double estimatedBudget;
   final String budgetHint;
   final List photoList;
   final String status;
