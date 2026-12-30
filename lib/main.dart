@@ -461,9 +461,7 @@ class WorkPostModel {
   final String customerAddress;
   final String title;
   final String description;
-    
-    final double estimatedBudget = 0;
-  
+  final double estimatedBudget;
   final String budgetHint;
   final List photoList;
   final String status;
@@ -481,6 +479,7 @@ class WorkPostModel {
     required this.customerAddress,
     required this.title,
     required this.description,
+    this.estimatedBudget = 0,
     required this.budgetHint,
     required this.photoList,
     required this.status,
@@ -507,6 +506,7 @@ class WorkPostModel {
         'customerAddress': customerAddress,
         'title': title,
         'description': description,
+        'estimatedBudget': estimatedBudget,
         'budgetHint': budgetHint,
         'photoList': photoList,
         'photoBase64': firstPhoto,
@@ -540,6 +540,7 @@ class WorkPostModel {
       customerAddress: (map['customerAddress'] ?? '').toString(),
       title: (map['title'] ?? 'काम').toString(),
       description: (map['description'] ?? '').toString(),
+      estimatedBudget: (map['estimatedBudget'] as num?)?.toDouble() ?? 0,
       budgetHint: (map['budgetHint'] ?? '').toString(),
       photoList: parsedPhotos,
       status: (map['status'] ?? 'OPEN').toString(),
@@ -953,7 +954,9 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                     final m = _items[idx] as Map;
                     final p = WorkPostModel.fromMap(
                         (m['id'] ?? 'local_$idx').toString(), m);
-                    final comm = WorkCommissionService.commission(p.finalAmount);
+                    final comm = p.finalCommission > 0
+                        ? p.finalCommission
+                        : WorkCommissionService.commission(p.finalAmount);
                     return Card(
                       margin: const EdgeInsets.only(bottom: 12),
                       child: ListTile(
@@ -961,7 +964,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                             style: const TextStyle(
                                 fontSize: 18, fontWeight: FontWeight.w800)),
                         subtitle: Text(
-                          'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)} • 5% टोकन: ₹${comm.toStringAsFixed(0)}',
+                          'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)} • 5% टोकन: ₹${comm.toStringAsFixed(0)}'
+                          '${p.finalBidderName.isNotEmpty ? " • ${p.finalBidderName}" : ""}',
                           style: const TextStyle(fontSize: 15),
                         ),
                       ),
@@ -997,7 +1001,6 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
   bool _onlyMyWorks = false;
   bool _razorpayLocked = false;
   String _razorpayKey = '';
-
   late HubUserModel _activeUser;
   double _walletBalance = 0;
   double _lockedTokenBalance = 0;
@@ -1017,6 +1020,51 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
 
     _loadRazorpayConfig();
     _syncWalletFromFirebase();
+  }
+
+  bool _isWorkOwner(WorkPostModel p) {
+    final myPhone = _normalizePhoneKey(_activeUser.phone);
+    final ownerPhone = _normalizePhoneKey(p.customerPhone);
+    return myPhone.isNotEmpty && ownerPhone.isNotEmpty && myPhone == ownerPhone;
+  }
+
+  Future _deleteWorkPost(WorkPostModel p) async {
+    if (!_isWorkOwner(p)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('सिर्फ़ काम डालने वाला ही इसे डिलीट कर सकता है।')),
+      );
+      return;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('काम डिलीट करें?'),
+        content: Text('"${p.title}" को हमेशा के लिए हटाना है?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('रद्द करें'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('डिलीट करें'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    await _worksRef.child(p.id).remove();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('काम डिलीट हो गया।')),
+    );
   }
 
   void _handleRazorpaySuccess(PaymentSuccessResponse response) async {
@@ -1296,7 +1344,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                 ),
                 const SizedBox(height: 10),
                 SwitchListTile(
-                  title: Text(availableOn ? 'काम के लिए ON (खाली)' : 'OFF (काम पर)'),
+                  title:
+                      Text(availableOn ? 'काम के लिए ON (खाली)' : 'OFF (काम पर)'),
                   value: availableOn,
                   onChanged: (v) => setModalState(() => availableOn = v),
                 ),
@@ -1765,7 +1814,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
           raw.forEach((k, v) {
             if (v is Map) {
               final p = WorkPostModel.fromMap(k.toString(), v);
-              if (p.isExpired24Hours) return;
+              if (p.status == 'FINALIZED' || p.isExpired24Hours) return;
               if (_onlyMyWorks &&
                   _normalizePhoneKey(p.customerPhone) != myPhone) {
                 return;
@@ -1794,6 +1843,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
           itemBuilder: (context, i) {
             final p = posts[i] as WorkPostModel;
             final hasPhotos = p.photoList.isNotEmpty;
+            final isOwner = _isWorkOwner(p);
             return Card(
               margin: const EdgeInsets.only(bottom: 14),
               clipBehavior: Clip.antiAlias,
@@ -1836,13 +1886,31 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            p.title,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w900,
-                              color: Color(0xFF0F172A),
-                            ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  p.title,
+                                  style: const TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                ),
+                              ),
+                              if (isOwner &&
+                                  p.status != 'FINALIZED' &&
+                                  p.status != 'CONFIRMED')
+                                IconButton(
+                                  tooltip: 'अपना काम डिलीट करें',
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Color(0xFFDC2626),
+                                  ),
+                                  onPressed: () => _deleteWorkPost(p),
+                                ),
+                            ],
                           ),
                           if (p.customerAddress.isNotEmpty) ...[
                             const SizedBox(height: 4),
@@ -1850,6 +1918,17 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                               p.customerAddress,
                               style: const TextStyle(
                                   fontSize: 14, color: Color(0xFF475569)),
+                            ),
+                          ],
+                          if (p.estimatedBudget > 0) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'अनुमानित बजट: ₹${p.estimatedBudget.toStringAsFixed(0)} • 5% टोकन: ₹${WorkCommissionService.commission(p.estimatedBudget).toStringAsFixed(0)}',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF0F172A),
+                              ),
                             ),
                           ],
                           const SizedBox(height: 8),
@@ -1896,9 +1975,19 @@ class EndoPostWorkSheet extends StatefulWidget {
 class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
   final _titleCtrl = TextEditingController();
   final _addressCtrl = TextEditingController();
+  final _budgetCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _photos = [];
   bool _saving = false;
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _addressCtrl.dispose();
+    _budgetCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
 
   Future _pickPhotos() async {
     final picked = await _pickMultipleImagesAsBase64();
@@ -1909,6 +1998,7 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
 
   Future _submit() async {
     if (widget.currentUser.canBid || _titleCtrl.text.trim().isEmpty) return;
+    final budget = double.tryParse(_budgetCtrl.text.trim()) ?? 0;
     setState(() => _saving = true);
     try {
       final ref = widget.worksRef.push();
@@ -1921,7 +2011,10 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
             : _addressCtrl.text.trim(),
         title: _titleCtrl.text.trim(),
         description: _descCtrl.text.trim(),
-        budgetHint: '5% टोकन क्रेडिट',
+        estimatedBudget: budget,
+        budgetHint: budget > 0
+            ? 'अनुमानित बजट ₹${budget.toStringAsFixed(0)} • 5% टोकन'
+            : '5% टोकन क्रेडिट',
         photoList: List.from(_photos),
         status: 'OPEN',
         createdAt: DateTime.now().millisecondsSinceEpoch,
@@ -1935,6 +2028,9 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final est = double.tryParse(_budgetCtrl.text.trim()) ?? 0;
+    final token = WorkCommissionService.commission(est);
+
     return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom + 18,
@@ -1966,6 +2062,29 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
               controller: _addressCtrl,
               decoration: const InputDecoration(labelText: 'इलाका / पता'),
             ),
+            TextField(
+              controller: _budgetCtrl,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'अनुमानित बजट (₹)',
+                hintText: 'उदा. 5000',
+                prefixText: '₹ ',
+              ),
+            ),
+            if (est > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'अनुमानित 5% टोकन क्रेडिट: ₹${token.toStringAsFixed(0)}',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF059669),
+                  ),
+                ),
+              ),
             TextField(
               controller: _descCtrl,
               maxLines: 2,
@@ -2000,6 +2119,14 @@ class EndoWorkBidScreen extends StatefulWidget {
 class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
   final _amtCtrl = TextEditingController(text: '5000');
   final _noteCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.work.estimatedBudget > 0) {
+      _amtCtrl.text = widget.work.estimatedBudget.toStringAsFixed(0);
+    }
+  }
 
   void _adjustBid(double delta) {
     final current = double.tryParse(_amtCtrl.text.trim()) ?? 0;
@@ -2065,21 +2192,28 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
     });
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    await widget.workRef.update({
-      'status': 'FINALIZED',
-      'finalBidderPhone': bid.bidderPhone,
-      'finalBidderName': bid.bidderName,
-      'finalAmount': bid.bidAmount,
-      'finalCommission': tokenAmt,
-      'finalizedAt': nowMs,
-    });
     final historyMap = _toStringKeyMap(widget.work.toMap());
     historyMap['status'] = 'FINALIZED';
+    historyMap['finalBidderPhone'] = bid.bidderPhone;
+    historyMap['finalBidderName'] = bid.bidderName;
     historyMap['finalAmount'] = bid.bidAmount;
     historyMap['finalCommission'] = tokenAmt;
+    historyMap['finalizedAt'] = nowMs;
+
     await LocalWorkHistoryStore.saveFinalizedWork(
       historyMap,
       roleTag: 'मालिक',
+    );
+
+    // बिड कन्फ़र्म होते ही मेन डैशबोर्ड (Firebase) से हटा दें
+    await widget.workRef.remove();
+
+    if (!mounted) return;
+    Navigator.pop(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('बिड कन्फ़र्म — काम डैशबोर्ड से हटकर घड़ी हिस्ट्री में सेव हो गया।'),
+      ),
     );
   }
 
