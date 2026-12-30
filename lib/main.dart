@@ -15,6 +15,7 @@ const String kTabDoWork = 'DO_WORK';
 const String kTabGetWorkDone = 'GET_WORK_DONE';
 
 const double kWorkCommissionRate = 0.05;
+const double kMinWorkBudget = 500.0;
 const double kInstantLabourCredit = 20.0;
 const int kAutoDeleteAfterFinalizedMs = 24 * 60 * 60 * 1000;
 
@@ -135,6 +136,32 @@ Map _toStringKeyMap(Map raw) {
     out[k.toString()] = v;
   });
   return out;
+}
+
+String _maskAddressForPrivacy(String rawAddress, {required bool unlocked}) {
+  final clean = rawAddress.trim();
+  if (clean.isEmpty) return '';
+  if (unlocked) return clean;
+
+  final masked = clean
+      .replaceAll(
+        RegExp(
+          r'\b(kothi|house|plot|flat|h\.?\s*no\.?|no\.?|मकान|कोठी|प्लॉट|फ्लैट)\s*[-:#]?\s*[a-zA-Z0-9/-]+',
+          caseSensitive: false,
+        ),
+        '•••',
+      )
+      .replaceAll(RegExp(r'\b\d+[A-Za-z/-]*\b'), '•••');
+
+  final sectorMatch = RegExp(
+    r'(sector|sec\.?|सेक्टर|phase|block|मंडी|chowk)\s*[-:#]?\s*[a-zA-Z0-9]+',
+    caseSensitive: false,
+  ).firstMatch(clean);
+
+  if (sectorMatch != null) {
+    return '${sectorMatch.group(0)} • पूरा पता लॉक';
+  }
+  return masked.trim().isEmpty ? 'इलाका • पूरा पता लॉक' : '$masked • पूरा पता लॉक';
 }
 
 class LocalWorkHistoryStore {
@@ -462,6 +489,7 @@ class WorkPostModel {
   final String title;
   final String description;
   final double estimatedBudget;
+  final double lockedCommission;
   final String budgetHint;
   final List photoList;
   final String status;
@@ -480,6 +508,7 @@ class WorkPostModel {
     required this.title,
     required this.description,
     this.estimatedBudget = 0,
+    this.lockedCommission = 0,
     required this.budgetHint,
     required this.photoList,
     required this.status,
@@ -507,6 +536,7 @@ class WorkPostModel {
         'title': title,
         'description': description,
         'estimatedBudget': estimatedBudget,
+        'lockedCommission': lockedCommission,
         'budgetHint': budgetHint,
         'photoList': photoList,
         'photoBase64': firstPhoto,
@@ -541,6 +571,7 @@ class WorkPostModel {
       title: (map['title'] ?? 'काम').toString(),
       description: (map['description'] ?? '').toString(),
       estimatedBudget: (map['estimatedBudget'] as num?)?.toDouble() ?? 0,
+      lockedCommission: (map['lockedCommission'] as num?)?.toDouble() ?? 0,
       budgetHint: (map['budgetHint'] ?? '').toString(),
       photoList: parsedPhotos,
       status: (map['status'] ?? 'OPEN').toString(),
@@ -697,7 +728,7 @@ class InitialTwoTabsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             const Text(
-              'प्रोफ़ाइल से खाली/काम पर ऑन-ऑफ़ करें • वर्क 5% टोकन • 1-Click ₹20 क्रेडिट।',
+              'न्यूनतम ₹500 बजट • 5% टोकन लॉक के बाद ही पोस्ट • कन्फ़र्म पर दोनों नंबर खुलेंगे।',
               style: TextStyle(fontSize: 15, color: Color(0xFF475569)),
             ),
             const SizedBox(height: 28),
@@ -936,6 +967,42 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
     });
   }
 
+  Future<void> _repostFromHistory(Map item) async {
+    final worksRef = FirebaseDatabase.instance.ref().child('work_bids_posts');
+    final newRef = worksRef.push();
+    final base = WorkPostModel.fromMap((item['id'] ?? '').toString(), item);
+    final budget = base.estimatedBudget >= kMinWorkBudget
+        ? base.estimatedBudget
+        : kMinWorkBudget;
+
+    final repostMap = {
+      'id': newRef.key ?? '',
+      'customerPhone': base.customerPhone,
+      'customerName': base.customerName,
+      'customerAddress': base.customerAddress,
+      'title': base.title,
+      'description': base.description,
+      'estimatedBudget': budget,
+      'lockedCommission': 0,
+      'budgetHint': 'रियल बजट ₹${budget.toStringAsFixed(0)} • 5% टोकन',
+      'photoList': base.photoList,
+      'photoBase64': base.firstPhoto,
+      'status': 'OPEN',
+      'finalBidderPhone': '',
+      'finalBidderName': '',
+      'finalAmount': 0,
+      'finalCommission': 0,
+      'finalizedAt': 0,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    };
+
+    await newRef.set(repostMap);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('काम दोबारा डैशबोर्ड पर रीपोस्ट हो गया।')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -957,16 +1024,87 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                     final comm = p.finalCommission > 0
                         ? p.finalCommission
                         : WorkCommissionService.commission(p.finalAmount);
+                    final unlocked = m['contactUnlocked'] == true ||
+                        p.status == 'FINALIZED';
+                    final ownerPhone =
+                        _normalizePhoneKey((m['ownerPhone'] ?? p.customerPhone).toString());
+                    final workerPhone = _normalizePhoneKey(p.finalBidderPhone);
+                    final displayAddr = _maskAddressForPrivacy(
+                      p.customerAddress,
+                      unlocked: unlocked,
+                    );
+                    final isCancelled =
+                        (m['status'] ?? '').toString() == 'CANCELLED';
+
                     return Card(
                       margin: const EdgeInsets.only(bottom: 12),
-                      child: ListTile(
-                        title: Text(p.title,
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w800)),
-                        subtitle: Text(
-                          'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)} • 5% टोकन: ₹${comm.toStringAsFixed(0)}'
-                          '${p.finalBidderName.isNotEmpty ? " • ${p.finalBidderName}" : ""}',
-                          style: const TextStyle(fontSize: 15),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              p.title,
+                              style: const TextStyle(
+                                  fontSize: 18, fontWeight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)} • 5% टोकन: ₹${comm.toStringAsFixed(0)}'
+                              '${p.finalBidderName.isNotEmpty ? " • ${p.finalBidderName}" : ""}',
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            if (displayAddr.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'पता: $displayAddr',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                            ],
+                            if (unlocked) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'मालिक: ${p.customerName} ($ownerPhone)',
+                                style: const TextStyle(
+                                    fontSize: 13, fontWeight: FontWeight.w700),
+                              ),
+                              if (workerPhone.isNotEmpty)
+                                Text(
+                                  'वर्कर: ${p.finalBidderName} ($workerPhone)',
+                                  style: const TextStyle(
+                                      fontSize: 13, fontWeight: FontWeight.w700),
+                                ),
+                            ],
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                if (isCancelled)
+                                  TextButton.icon(
+                                    onPressed: () => _repostFromHistory(m),
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: const Text('रीपोस्ट'),
+                                  ),
+                                if (unlocked && ownerPhone.isNotEmpty)
+                                  ElevatedButton.icon(
+                                    onPressed: () =>
+                                        _openDirectCall(context, ownerPhone),
+                                    icon: const Icon(Icons.call_rounded,
+                                        size: 18),
+                                    label: const Text('मालिक को कॉल'),
+                                  ),
+                                if (unlocked && workerPhone.isNotEmpty)
+                                  ElevatedButton.icon(
+                                    onPressed: () =>
+                                        _openDirectCall(context, workerPhone),
+                                    icon: const Icon(Icons.call_rounded,
+                                        size: 18),
+                                    label: const Text('वर्कर को कॉल'),
+                                  ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
                     );
@@ -1032,7 +1170,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     if (!_isWorkOwner(p)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('सिर्फ़ काम डालने वाला ही इसे डिलीट कर सकता है।')),
+        const SnackBar(
+            content: Text('सिर्फ़ काम डालने वाला ही इसे डिलीट कर सकता है।')),
       );
       return;
     }
@@ -1192,7 +1331,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     }
   }
 
-  Future _openBuyCreditSheet() async {
+  Future _openBuyCreditSheet({double? suggestedAmount}) async {
     if (_razorpayKey.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1204,6 +1343,16 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
     }
 
     var selectedAmount = 100.0;
+    if (suggestedAmount != null && suggestedAmount > 0) {
+      if (suggestedAmount <= 100) {
+        selectedAmount = 100.0;
+      } else if (suggestedAmount <= 200) {
+        selectedAmount = 200.0;
+      } else {
+        selectedAmount = 500.0;
+      }
+    }
+
     await showModalBottomSheet(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -1217,6 +1366,16 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                 'क्रेडिट खरीदें (Razorpay)',
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
               ),
+              if (suggestedAmount != null && suggestedAmount > 0) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'काम पोस्ट करने के लिए कम से कम ₹${suggestedAmount.ceil()} और चाहिए।',
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFDC2626)),
+                ),
+              ],
               const SizedBox(height: 14),
               Wrap(
                 spacing: 10,
@@ -1548,7 +1707,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
           IconButton(
             tooltip: 'क्रेडिट खरीदें (₹100 / ₹200 / ₹500)',
             icon: const Icon(Icons.account_balance_wallet_rounded, size: 24),
-            onPressed: _openBuyCreditSheet,
+            onPressed: () => _openBuyCreditSheet(),
           ),
           IconButton(
             tooltip: 'पुराने काम',
@@ -1666,6 +1825,15 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                 builder: (_) => EndoPostWorkSheet(
                   worksRef: _worksRef,
                   currentUser: _activeUser,
+                  onNeedCredit: (shortfall) =>
+                      _openBuyCreditSheet(suggestedAmount: shortfall),
+                  onTokenLocked: (newWallet, newLocked) {
+                    if (!mounted) return;
+                    setState(() {
+                      _walletBalance = newWallet;
+                      _lockedTokenBalance = newLocked;
+                    });
+                  },
                 ),
               ),
               icon: const Icon(Icons.add_rounded),
@@ -1771,7 +1939,8 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                                       if (l.fullAddress.isNotEmpty) ...[
                                         const SizedBox(height: 2),
                                         Text(
-                                          l.fullAddress,
+                                          _maskAddressForPrivacy(l.fullAddress,
+                                              unlocked: false),
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
@@ -1844,6 +2013,11 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
             final p = posts[i] as WorkPostModel;
             final hasPhotos = p.photoList.isNotEmpty;
             final isOwner = _isWorkOwner(p);
+            // मेन डैशबोर्ड पर हमेशा सिर्फ़ एरिया/सेक्टर (कोठी नंबर और फ़ोन छुपा)
+            final addrShown = _maskAddressForPrivacy(
+              p.customerAddress,
+              unlocked: false,
+            );
             return Card(
               margin: const EdgeInsets.only(bottom: 14),
               clipBehavior: Clip.antiAlias,
@@ -1912,10 +2086,10 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                                 ),
                             ],
                           ),
-                          if (p.customerAddress.isNotEmpty) ...[
+                          if (addrShown.isNotEmpty) ...[
                             const SizedBox(height: 4),
                             Text(
-                              p.customerAddress,
+                              addrShown,
                               style: const TextStyle(
                                   fontSize: 14, color: Color(0xFF475569)),
                             ),
@@ -1923,7 +2097,7 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                           if (p.estimatedBudget > 0) ...[
                             const SizedBox(height: 6),
                             Text(
-                              'अनुमानित बजट: ₹${p.estimatedBudget.toStringAsFixed(0)} • 5% टोकन: ₹${WorkCommissionService.commission(p.estimatedBudget).toStringAsFixed(0)}',
+                              'रियल बजट: ₹${p.estimatedBudget.toStringAsFixed(0)} • 5% टोकन लॉक: ₹${(p.lockedCommission > 0 ? p.lockedCommission : WorkCommissionService.commission(p.estimatedBudget)).toStringAsFixed(0)}',
                               style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w800,
@@ -1934,10 +2108,10 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
                           const SizedBox(height: 8),
                           Text(
                             p.status == 'FINALIZED'
-                                ? 'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)} • 5% टोकन: ₹${WorkCommissionService.commission(p.finalAmount).toStringAsFixed(0)}'
+                                ? 'फाइनल: ₹${p.finalAmount.toStringAsFixed(0)}'
                                 : p.status == 'CANCELLED'
-                                    ? 'कैंसल • टोकन क्रेडिट वॉलेट में वापस'
-                                    : 'बिड चालू • 5% टोकन क्रेडिट',
+                                    ? 'कैंसल • हिस्ट्री से रीपोस्ट करें'
+                                    : 'बिड चालू • 5% टोकन सुरक्षित',
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w800,
@@ -1963,10 +2137,15 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
 class EndoPostWorkSheet extends StatefulWidget {
   final DatabaseReference worksRef;
   final HubUserModel currentUser;
+  final void Function(double shortfallAmount)? onNeedCredit;
+  final void Function(double newWallet, double newLocked)? onTokenLocked;
+
   const EndoPostWorkSheet({
     super.key,
     required this.worksRef,
     required this.currentUser,
+    this.onNeedCredit,
+    this.onTokenLocked,
   });
   @override
   State createState() => _EndoPostWorkSheetState();
@@ -1998,9 +2177,76 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
 
   Future _submit() async {
     if (widget.currentUser.canBid || _titleCtrl.text.trim().isEmpty) return;
+
     final budget = double.tryParse(_budgetCtrl.text.trim()) ?? 0;
+    if (budget < kMinWorkBudget) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'कम से कम ₹500 का रियल बजट डालो। ₹500 से नीचे काम पोस्ट नहीं होगा।'),
+        ),
+      );
+      return;
+    }
+
+    final requiredToken = WorkCommissionService.commission(budget);
+    final ownerPhone = _normalizePhoneKey(widget.currentUser.phone);
+    final ownerRef =
+        FirebaseDatabase.instance.ref().child('bid_hub_users').child(ownerPhone);
+
+    double currentWallet = widget.currentUser.walletBalance;
+    double currentLocked = widget.currentUser.lockedTokenBalance;
+    try {
+      final snap = await ownerRef.get();
+      if (snap.exists && snap.value is Map) {
+        final u = HubUserModel.fromMap(ownerPhone, snap.value as Map);
+        currentWallet = u.walletBalance;
+        currentLocked = u.lockedTokenBalance;
+      }
+    } catch (_) {}
+
+    if (currentWallet < requiredToken) {
+      final shortfall = (requiredToken - currentWallet).ceilToDouble();
+      if (!mounted) return;
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('वॉलेट बैलेंस कम है'),
+          content: Text(
+            'रियल बजट ₹${budget.toStringAsFixed(0)} का 5% टोकन ₹${requiredToken.toStringAsFixed(0)} बनता है।\n'
+            'आपके वॉलेट में ₹${currentWallet.toStringAsFixed(0)} हैं — ₹${shortfall.toStringAsFixed(0)} और डालो, तब आपका काम पोस्ट होगा।',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('ठीक है'),
+            ),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.account_balance_wallet_rounded),
+              label: const Text('क्रेडिट डालें'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.pop(context);
+                widget.onNeedCredit?.call(shortfall);
+              },
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     setState(() => _saving = true);
     try {
+      final nextWallet = currentWallet - requiredToken;
+      final nextLocked = currentLocked + requiredToken;
+      await ownerRef.update({
+        'walletBalance': nextWallet,
+        'lockedTokenBalance': nextLocked,
+      });
+      widget.onTokenLocked?.call(nextWallet, nextLocked);
+
       final ref = widget.worksRef.push();
       final post = WorkPostModel(
         id: ref.key ?? '',
@@ -2012,15 +2258,22 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
         title: _titleCtrl.text.trim(),
         description: _descCtrl.text.trim(),
         estimatedBudget: budget,
-        budgetHint: budget > 0
-            ? 'अनुमानित बजट ₹${budget.toStringAsFixed(0)} • 5% टोकन'
-            : '5% टोकन क्रेडिट',
+        lockedCommission: requiredToken,
+        budgetHint: 'रियल बजट ₹${budget.toStringAsFixed(0)} • 5% टोकन लॉक',
         photoList: List.from(_photos),
         status: 'OPEN',
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
       await ref.set(post.toMap());
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'काम पोस्ट हो गया! ₹${requiredToken.toStringAsFixed(0)} (5%) टोकन लॉक।'),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -2044,7 +2297,7 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Text(
-              'नया काम डालें (5% टोकन क्रेडिट)',
+              'नया काम डालें (5% टोकन लॉक ज़रूरी)',
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 12),
@@ -2060,7 +2313,9 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
             ),
             TextField(
               controller: _addressCtrl,
-              decoration: const InputDecoration(labelText: 'इलाका / पता'),
+              decoration: const InputDecoration(
+                labelText: 'इलाका / पता (कोठी नंबर लॉक रहेगा)',
+              ),
             ),
             TextField(
               controller: _budgetCtrl,
@@ -2068,8 +2323,8 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
                   const TextInputType.numberWithOptions(decimal: true),
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: 'अनुमानित बजट (₹)',
-                hintText: 'उदा. 5000',
+                labelText: 'रियल बजट (₹) *',
+                hintText: 'कम से कम ₹500 डालो',
                 prefixText: '₹ ',
               ),
             ),
@@ -2077,11 +2332,15 @@ class _EndoPostWorkSheetState extends State<EndoPostWorkSheet> {
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  'अनुमानित 5% टोकन क्रेडिट: ₹${token.toStringAsFixed(0)}',
-                  style: const TextStyle(
+                  est < kMinWorkBudget
+                      ? 'मिनिमम ₹500 ज़रूरी है'
+                      : '5% टोकन कटौती: ₹${token.toStringAsFixed(0)}',
+                  style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
-                    color: Color(0xFF059669),
+                    color: est < kMinWorkBudget
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFF059669),
                   ),
                 ),
               ),
@@ -2123,14 +2382,14 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.work.estimatedBudget > 0) {
+    if (widget.work.estimatedBudget >= kMinWorkBudget) {
       _amtCtrl.text = widget.work.estimatedBudget.toStringAsFixed(0);
     }
   }
 
   void _adjustBid(double delta) {
     final current = double.tryParse(_amtCtrl.text.trim()) ?? 0;
-    final next = (current + delta).clamp(500, 10000000);
+    final next = (current + delta).clamp(kMinWorkBudget, 10000000);
     setState(() => _amtCtrl.text = next.toStringAsFixed(0));
   }
 
@@ -2161,43 +2420,22 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
   }
 
   Future _confirmBid(BidOfferModel bid) async {
-    final tokenAmt = WorkCommissionService.commission(bid.bidAmount);
-    final userRef = FirebaseDatabase.instance
-        .ref()
-        .child('bid_hub_users')
-        .child(bid.bidderPhone);
-    final snap = await userRef.get();
-    double wallet = 0;
-    double locked = 0;
-    if (snap.exists && snap.value is Map) {
-      final u = HubUserModel.fromMap(bid.bidderPhone, snap.value as Map);
-      wallet = u.walletBalance;
-      locked = u.lockedTokenBalance;
-    }
-    if (wallet < tokenAmt) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'ठेकेदार के वॉलेट में 5% टोकन (₹${tokenAmt.toStringAsFixed(0)}) कम है।',
-            ),
-          ),
-        );
-      }
-      return;
-    }
-    await userRef.update({
-      'walletBalance': wallet - tokenAmt,
-      'lockedTokenBalance': locked + tokenAmt,
-    });
+    final baseAmount = widget.work.estimatedBudget > bid.bidAmount
+        ? widget.work.estimatedBudget
+        : bid.bidAmount;
+    final tokenAmt = widget.work.lockedCommission > 0
+        ? widget.work.lockedCommission
+        : WorkCommissionService.commission(baseAmount);
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final historyMap = _toStringKeyMap(widget.work.toMap());
     historyMap['status'] = 'FINALIZED';
+    historyMap['ownerPhone'] = widget.work.customerPhone;
     historyMap['finalBidderPhone'] = bid.bidderPhone;
     historyMap['finalBidderName'] = bid.bidderName;
-    historyMap['finalAmount'] = bid.bidAmount;
+    historyMap['finalAmount'] = baseAmount;
     historyMap['finalCommission'] = tokenAmt;
+    historyMap['contactUnlocked'] = true;
     historyMap['finalizedAt'] = nowMs;
 
     await LocalWorkHistoryStore.saveFinalizedWork(
@@ -2205,31 +2443,33 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
       roleTag: 'मालिक',
     );
 
-    // बिड कन्फ़र्म होते ही मेन डैशबोर्ड (Firebase) से हटा दें
     await widget.workRef.remove();
 
     if (!mounted) return;
     Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('बिड कन्फ़र्म — काम डैशबोर्ड से हटकर घड़ी हिस्ट्री में सेव हो गया।'),
+        content: Text(
+            'बिड कन्फ़र्म — पुराने काम में दोनों के नंबर और पूरा पता खुल गया।'),
       ),
     );
   }
 
   Future _cancelWorkAndRefundToken() async {
-    final tokenAmt = widget.work.finalCommission > 0
-        ? widget.work.finalCommission
-        : WorkCommissionService.commission(widget.work.finalAmount);
-    if (widget.work.finalBidderPhone.isNotEmpty && tokenAmt > 0) {
+    final tokenAmt = widget.work.lockedCommission > 0
+        ? widget.work.lockedCommission
+        : (widget.work.finalCommission > 0
+            ? widget.work.finalCommission
+            : WorkCommissionService.commission(widget.work.estimatedBudget));
+    final ownerPhone = _normalizePhoneKey(widget.work.customerPhone);
+    if (ownerPhone.isNotEmpty && tokenAmt > 0) {
       final userRef = FirebaseDatabase.instance
           .ref()
           .child('bid_hub_users')
-          .child(widget.work.finalBidderPhone);
+          .child(ownerPhone);
       final snap = await userRef.get();
       if (snap.exists && snap.value is Map) {
-        final u = HubUserModel.fromMap(
-            widget.work.finalBidderPhone, snap.value as Map);
+        final u = HubUserModel.fromMap(ownerPhone, snap.value as Map);
         final nextLocked =
             (u.lockedTokenBalance - tokenAmt).clamp(0.0, double.infinity);
         await userRef.update({
@@ -2243,7 +2483,7 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'काम कैंसल हुआ — ₹${tokenAmt.toStringAsFixed(0)} क्रेडिट अगले काम के लिए वॉलेट में वापस।',
+          'काम कैंसल हुआ — ₹${tokenAmt.toStringAsFixed(0)} क्रेडिट वॉलेट में वापस।',
         ),
       ),
     );
@@ -2271,6 +2511,51 @@ class _EndoWorkBidScreenState extends State<EndoWorkBidScreen> {
       ),
       body: Column(
         children: [
+          if (widget.work.status == 'FINALIZED')
+            Card(
+              margin: const EdgeInsets.all(12),
+              color: const Color(0xFFECFDF5),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'कन्फ़र्म हो गया — दोनों के नंबर और पूरा पता खुल गया',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900, color: Color(0xFF065F46)),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                        'मालिक: ${widget.work.customerName} (${widget.work.customerPhone})'),
+                    Text(
+                        'वर्कर: ${widget.work.finalBidderName} (${widget.work.finalBidderPhone})'),
+                    if (widget.work.customerAddress.isNotEmpty)
+                      Text('पूरा पता: ${widget.work.customerAddress}'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (widget.work.customerPhone.isNotEmpty)
+                          ElevatedButton.icon(
+                            onPressed: () => _openDirectCall(
+                                context, widget.work.customerPhone),
+                            icon: const Icon(Icons.call_rounded, size: 18),
+                            label: const Text('मालिक को कॉल'),
+                          ),
+                        if (widget.work.finalBidderPhone.isNotEmpty)
+                          ElevatedButton.icon(
+                            onPressed: () => _openDirectCall(
+                                context, widget.work.finalBidderPhone),
+                            icon: const Icon(Icons.call_rounded, size: 18),
+                            label: const Text('वर्कर को कॉल'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (!isOwner && widget.work.status == 'OPEN')
             Card(
               margin: const EdgeInsets.all(12),
