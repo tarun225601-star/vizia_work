@@ -73,15 +73,17 @@ void main() async {
     ),
   );
 
-  await Firebase.initializeApp(
+    await Firebase.initializeApp(
     options: const FirebaseOptions(
-      apiKey: 'AIzaSyDummyKeyForEndoworkProductionReady2026',
-      appId: '1:999888777666:android:viziaworkapp',
-      messagingSenderId: '999888777666',
+      apiKey: 'AIzaSyCwo-Z2lE28hFEYydDY3rlA4sNSJ51Vf7E',
+      appId: '1:993911955955:android:3c4b88c9adde7653a0b286',
+      messagingSenderId: '993911955955',
       projectId: 'viziawork',
       databaseURL: 'https://viziawork-default-rtdb.firebaseio.com/',
+      storageBucket: 'viziawork.firebasestorage.app',
     ),
   );
+  
 
   runApp(const EndoWorkApp());
 }
