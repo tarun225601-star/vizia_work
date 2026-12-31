@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:image_picker/image_picker.dart';
@@ -664,16 +665,94 @@ class EntryGateScreen extends StatefulWidget {
 }
 
 class _EntryGateScreenState extends State<EntryGateScreen> {
+  final _phoneCtrl = TextEditingController(text: '+91');
+  final _otpCtrl = TextEditingController();
+
+  bool _checkingAuth = true;
+  bool _needsOtp = false;
+  bool _codeSent = false;
+  bool _submittingOtp = false;
+  bool _lockConflict = false;
+  String? _verificationId;
+  String _verifiedPhone = '';
+
   @override
   void initState() {
     super.initState();
-    _checkUser();
+    _initGate();
   }
 
-  Future _checkUser() async {
-    await Future.delayed(const Duration(milliseconds: 200));
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    _otpCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatIndianPhone(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('+')) return trimmed;
+    final digits = _normalizePhoneKey(trimmed);
+    return '+91$digits';
+  }
+
+  Future<bool> _claimSingleIdForPhone(User user) async {
+    final phoneKey = _normalizePhoneKey(user.phoneNumber ?? '');
+    if (phoneKey.length < 10) return false;
+
+    final ref = FirebaseDatabase.instance.ref('phone_id_locks/$phoneKey');
+    final result = await ref.runTransaction((currentData) {
+      if (currentData == null) {
+        return Transaction.success({
+          'uid': user.uid,
+          'phone': phoneKey,
+          'createdAt': ServerValue.timestamp,
+        });
+      }
+      if (currentData is Map) {
+        final existingUid = (currentData['uid'] ?? '').toString();
+        if (existingUid == user.uid) {
+          return Transaction.success(currentData);
+        }
+      }
+      return Transaction.abort();
+    });
+    return result.committed;
+  }
+
+  Future<void> _initGate() async {
+    await Future.delayed(const Duration(milliseconds: 150));
+    final authUser = FirebaseAuth.instance.currentUser;
+    if (authUser == null) {
+      if (!mounted) return;
+      setState(() {
+        _checkingAuth = false;
+        _needsOtp = true;
+      });
+      return;
+    }
+    await _proceedAfterAuth(authUser);
+  }
+
+  Future<void> _proceedAfterAuth(User authUser) async {
+    final claimed = await _claimSingleIdForPhone(authUser);
+    if (!mounted) return;
+    if (!claimed) {
+      setState(() {
+        _checkingAuth = false;
+        _needsOtp = false;
+        _lockConflict = true;
+        _verifiedPhone = _normalizePhoneKey(authUser.phoneNumber ?? '');
+      });
+      return;
+    }
+
+    final phone = _normalizePhoneKey(authUser.phoneNumber ?? '');
     final prefs = await SharedPreferences.getInstance();
-    final phone = _normalizePhoneKey(prefs.getString(kPrefPhoneKey) ?? '');
+    if (phone.isNotEmpty) {
+      await prefs.setString(kPrefPhoneKey, phone);
+    }
+
     HubUserModel? userObj;
     if (phone.isNotEmpty) {
       try {
@@ -687,6 +766,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
         }
       } catch (_) {}
     }
+
     if (!mounted) return;
     Navigator.pushReplacement(
       context,
@@ -701,8 +781,182 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
     );
   }
 
+  Future<void> _sendOtp() async {
+    final phone = _formatIndianPhone(_phoneCtrl.text);
+    if (_normalizePhoneKey(phone).length < 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('सही 10-अंक का मोबाइल नंबर डालें।')),
+      );
+      return;
+    }
+
+    setState(() => _submittingOtp = true);
+    await FirebaseAuth.instance.verifyPhoneNumber(
+      phoneNumber: phone,
+      timeout: const Duration(seconds: 60),
+      verificationCompleted: (PhoneAuthCredential credential) async {
+        try {
+          final cred =
+              await FirebaseAuth.instance.signInWithCredential(credential);
+          if (cred.user != null) {
+            await _proceedAfterAuth(cred.user!);
+          }
+        } catch (_) {}
+      },
+      verificationFailed: (FirebaseAuthException e) {
+        if (!mounted) return;
+        setState(() => _submittingOtp = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('OTP एरर: ${e.message ?? e.code}')),
+        );
+      },
+      codeSent: (String verId, int? resendToken) {
+        if (!mounted) return;
+        setState(() {
+          _verificationId = verId;
+          _codeSent = true;
+          _submittingOtp = false;
+        });
+      },
+      codeAutoRetrievalTimeout: (String verId) {
+        _verificationId = verId;
+      },
+    );
+  }
+
+  Future<void> _verifyOtp() async {
+    final verId = _verificationId;
+    final code = _otpCtrl.text.trim();
+    if (verId == null || code.length < 6) return;
+
+    setState(() => _submittingOtp = true);
+    try {
+      final credential = PhoneAuthProvider.credential(
+        verificationId: verId,
+        smsCode: code,
+      );
+      final userCred =
+          await FirebaseAuth.instance.signInWithCredential(credential);
+      if (userCred.user != null) {
+        await _proceedAfterAuth(userCred.user!);
+      }
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('गलत OTP: ${e.message ?? e.code}')),
+      );
+    } finally {
+      if (mounted) setState(() => _submittingOtp = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_checkingAuth) {
+      return const Scaffold(
+        backgroundColor: Color(0xFF0F172A),
+        body: Center(child: CircularProgressIndicator(color: Colors.white)),
+      );
+    }
+
+    if (_lockConflict) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('1 नंबर = 1 ID लॉक')),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                'नंबर $_verifiedPhone पहले से किसी और ID से लॉक है। एक नंबर पर सिर्फ़ एक ID बन सकती है।',
+                textAlign: TextAlign.center,
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 18),
+              ElevatedButton(
+                onPressed: () async {
+                  await FirebaseAuth.instance.signOut();
+                  if (!mounted) return;
+                  setState(() {
+                    _lockConflict = false;
+                    _needsOtp = true;
+                    _codeSent = false;
+                    _otpCtrl.clear();
+                  });
+                },
+                child: const Text('दूसरे नंबर से OTP लॉगिन करें'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_needsOtp) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('$kAppBrandName — OTP लॉगिन')),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '1 मोबाइल नंबर = 1 ID',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'ऐप खुलने से पहले अपने नंबर पर OTP वेरिफ़ाई करें।',
+                style: TextStyle(color: Color(0xFF475569)),
+              ),
+              const SizedBox(height: 18),
+              TextField(
+                controller: _phoneCtrl,
+                keyboardType: TextInputType.phone,
+                enabled: !_codeSent,
+                decoration:
+                    const InputDecoration(labelText: 'मोबाइल नंबर (+91...)'),
+              ),
+              if (_codeSent) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _otpCtrl,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: const InputDecoration(labelText: '6-डिजिट OTP'),
+                ),
+              ],
+              const SizedBox(height: 18),
+              ElevatedButton(
+                onPressed: _submittingOtp
+                    ? null
+                    : (_codeSent ? _verifyOtp : _sendOtp),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                ),
+                child: Text(
+                  _submittingOtp
+                      ? 'कृपया रुकें...'
+                      : (_codeSent ? 'OTP वेरिफ़ाई करें' : 'OTP भेजें'),
+                ),
+              ),
+              if (_codeSent)
+                TextButton(
+                  onPressed: _submittingOtp
+                      ? null
+                      : () => setState(() {
+                            _codeSent = false;
+                            _otpCtrl.clear();
+                          }),
+                  child: const Text('नंबर बदलें'),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return const Scaffold(
       backgroundColor: Color(0xFF0F172A),
       body: Center(child: CircularProgressIndicator(color: Colors.white)),
@@ -795,7 +1049,10 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   }
 
   Future _saveId() async {
-    final phoneKey = _normalizePhoneKey(_phoneCtrl.text.trim());
+    final authPhone =
+        _normalizePhoneKey(FirebaseAuth.instance.currentUser?.phoneNumber ?? '');
+    final phoneKey =
+        authPhone.isNotEmpty ? authPhone : _normalizePhoneKey(_phoneCtrl.text.trim());
     if (phoneKey.length < 10 || _passCtrl.text.length < 4) return;
     setState(() => _saving = true);
     try {
@@ -1026,8 +1283,8 @@ class _LocalWorkHistoryScreenState extends State<LocalWorkHistoryScreen> {
                         : WorkCommissionService.commission(p.finalAmount);
                     final unlocked = m['contactUnlocked'] == true ||
                         p.status == 'FINALIZED';
-                    final ownerPhone =
-                        _normalizePhoneKey((m['ownerPhone'] ?? p.customerPhone).toString());
+                    final ownerPhone = _normalizePhoneKey(
+                        (m['ownerPhone'] ?? p.customerPhone).toString());
                     final workerPhone = _normalizePhoneKey(p.finalBidderPhone);
                     final displayAddr = _maskAddressForPrivacy(
                       p.customerAddress,
@@ -1667,12 +1924,13 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
   }
 
   Future _logoutAndSwitchId() async {
+    await FirebaseAuth.instance.signOut();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(kPrefPhoneKey);
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
-      MaterialPageRoute(builder: (_) => const InitialTwoTabsScreen()),
+      MaterialPageRoute(builder: (_) => const EntryGateScreen()),
       (_) => false,
     );
   }
@@ -2013,7 +2271,6 @@ class _EndoWorkDashboardScreenState extends State<EndoWorkDashboardScreen> {
             final p = posts[i] as WorkPostModel;
             final hasPhotos = p.photoList.isNotEmpty;
             final isOwner = _isWorkOwner(p);
-            // मेन डैशबोर्ड पर हमेशा सिर्फ़ एरिया/सेक्टर (कोठी नंबर और फ़ोन छुपा)
             final addrShown = _maskAddressForPrivacy(
               p.customerAddress,
               unlocked: false,
