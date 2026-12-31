@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "993911955955",
+    "firebase_url": "https://viziawork-default-rtdb.firebaseio.com",
+    "project_id": "viziawork",
+    "storage_bucket": "viziawork.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:993911955955:android:3c4b88c9adde7653a0b286",
+        "android_client_info": {
+          "package_name": "com.example.viziawork"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCwo-Z2lE28hFEYydDY3rlA4sNSJ51Vf7E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
