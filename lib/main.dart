@@ -73,7 +73,7 @@ void main() async {
     ),
   );
 
-    await Firebase.initializeApp(
+  await Firebase.initializeApp(
     options: const FirebaseOptions(
       apiKey: 'AIzaSyCwo-Z2lE28hFEYydDY3rlA4sNSJ51Vf7E',
       appId: '1:993911955955:android:3c4b88c9adde7653a0b286',
@@ -83,7 +83,6 @@ void main() async {
       storageBucket: 'viziawork.firebasestorage.app',
     ),
   );
-  
 
   runApp(const EndoWorkApp());
 }
@@ -382,7 +381,7 @@ class HubUserModel {
 
   HubUserModel({
     required this.phone,
-    required this.password,
+    this.password = '',
     required this.address,
     required this.entryCategory,
     required this.roleTitle,
@@ -422,8 +421,8 @@ class HubUserModel {
       password: (map['password'] ?? '').toString(),
       address: (map['address'] ?? '').toString(),
       entryCategory: entryCat,
-      roleTitle:
-          (map['roleTitle'] ?? (bidder ? 'मिस्त्री / लेबर' : 'मालिक')).toString(),
+      roleTitle: (map['roleTitle'] ?? (bidder ? 'मिस्त्री / लेबर' : 'मालिक'))
+          .toString(),
       name: (map['name'] ?? '').toString(),
       photoBase64: (map['photoBase64'] ?? '').toString(),
       canBid: bidder,
@@ -674,9 +673,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
   bool _needsOtp = false;
   bool _codeSent = false;
   bool _submittingOtp = false;
-  bool _lockConflict = false;
   String? _verificationId;
-  String _verifiedPhone = '';
 
   @override
   void initState() {
@@ -698,30 +695,6 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
     return '+91$digits';
   }
 
-  Future<bool> _claimSingleIdForPhone(User user) async {
-    final phoneKey = _normalizePhoneKey(user.phoneNumber ?? '');
-    if (phoneKey.length < 10) return false;
-
-    final ref = FirebaseDatabase.instance.ref('phone_id_locks/$phoneKey');
-    final result = await ref.runTransaction((currentData) {
-      if (currentData == null) {
-        return Transaction.success({
-          'uid': user.uid,
-          'phone': phoneKey,
-          'createdAt': ServerValue.timestamp,
-        });
-      }
-      if (currentData is Map) {
-        final existingUid = (currentData['uid'] ?? '').toString();
-        if (existingUid == user.uid) {
-          return Transaction.success(currentData);
-        }
-      }
-      return Transaction.abort();
-    });
-    return result.committed;
-  }
-
   Future<void> _initGate() async {
     await Future.delayed(const Duration(milliseconds: 150));
     final authUser = FirebaseAuth.instance.currentUser;
@@ -737,18 +710,6 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
   }
 
   Future<void> _proceedAfterAuth(User authUser) async {
-    final claimed = await _claimSingleIdForPhone(authUser);
-    if (!mounted) return;
-    if (!claimed) {
-      setState(() {
-        _checkingAuth = false;
-        _needsOtp = false;
-        _lockConflict = true;
-        _verifiedPhone = _normalizePhoneKey(authUser.phoneNumber ?? '');
-      });
-      return;
-    }
-
     final phone = _normalizePhoneKey(authUser.phoneNumber ?? '');
     final prefs = await SharedPreferences.getInstance();
     if (phone.isNotEmpty) {
@@ -861,40 +822,6 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
       );
     }
 
-    if (_lockConflict) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('1 नंबर = 1 ID लॉक')),
-        body: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                'नंबर $_verifiedPhone पहले से किसी और ID से लॉक है। एक नंबर पर सिर्फ़ एक ID बन सकती है।',
-                textAlign: TextAlign.center,
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 18),
-              ElevatedButton(
-                onPressed: () async {
-                  await FirebaseAuth.instance.signOut();
-                  if (!mounted) return;
-                  setState(() {
-                    _lockConflict = false;
-                    _needsOtp = true;
-                    _codeSent = false;
-                    _otpCtrl.clear();
-                  });
-                },
-                child: const Text('दूसरे नंबर से OTP लॉगिन करें'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
     if (_needsOtp) {
       return Scaffold(
         appBar: AppBar(title: const Text('$kAppBrandName — OTP लॉगिन')),
@@ -904,7 +831,7 @@ class _EntryGateScreenState extends State<EntryGateScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                '1 मोबाइल नंबर = 1 ID',
+                'मोबाइल OTP लॉगिन',
                 style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
               ),
               const SizedBox(height: 6),
@@ -1036,12 +963,35 @@ class CreateIdScreen extends StatefulWidget {
 
 class _CreateIdScreenState extends State<CreateIdScreen> {
   final _phoneCtrl = TextEditingController();
-  final _passCtrl = TextEditingController();
   final _workTypeCtrl = TextEditingController(text: 'मिस्त्री');
   final _addressCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
   String _photoBase64 = '';
   bool _saving = false;
+  bool _phoneFromAuth = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final authPhone =
+        _normalizePhoneKey(FirebaseAuth.instance.currentUser?.phoneNumber ?? '');
+    if (authPhone.isNotEmpty) {
+      _phoneCtrl.text = authPhone;
+      _phoneFromAuth = true;
+    }
+    if (widget.selectedTab != kTabDoWork) {
+      _workTypeCtrl.text = 'मालिक';
+    }
+  }
+
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    _workTypeCtrl.dispose();
+    _addressCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
 
   Future _pickPhoto() async {
     final p = await _pickSingleImageAsBase64();
@@ -1053,9 +1003,15 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   Future _saveId() async {
     final authPhone =
         _normalizePhoneKey(FirebaseAuth.instance.currentUser?.phoneNumber ?? '');
-    final phoneKey =
-        authPhone.isNotEmpty ? authPhone : _normalizePhoneKey(_phoneCtrl.text.trim());
-    if (phoneKey.length < 10 || _passCtrl.text.length < 4) return;
+    final phoneKey = authPhone.isNotEmpty
+        ? authPhone
+        : _normalizePhoneKey(_phoneCtrl.text.trim());
+    if (phoneKey.length < 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('सही 10-अंक का मोबाइल नंबर डालें।')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
       final canBid = widget.selectedTab == kTabDoWork;
@@ -1069,7 +1025,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
 
       final profile = HubUserModel(
         phone: phoneKey,
-        password: _passCtrl.text,
+        password: '',
         address: addrVal,
         entryCategory: widget.selectedTab,
         roleTitle: workVal,
@@ -1128,7 +1084,7 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
   Widget build(BuildContext context) {
     final canBid = widget.selectedTab == kTabDoWork;
     return Scaffold(
-      appBar: AppBar(title: Text('${_tabTitle(widget.selectedTab)} — ID')),
+      appBar: AppBar(title: Text('${_tabTitle(widget.selectedTab)} — प्रोफ़ाइल')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1168,14 +1124,9 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
           const SizedBox(height: 10),
           TextField(
             controller: _phoneCtrl,
+            enabled: !_phoneFromAuth,
             keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'मोबाइल नंबर (ID) *'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _passCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'पासवर्ड *'),
+            decoration: const InputDecoration(labelText: 'मोबाइल नंबर (OTP वेरिफ़ाइड) *'),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -1190,9 +1141,9 @@ class _CreateIdScreenState extends State<CreateIdScreen> {
             style: ElevatedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 15),
             ),
-            child: const Text(
-              'ID व प्रोफ़ाइल बनाएं',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            child: Text(
+              _saving ? 'सेव हो रहा है...' : 'प्रोफ़ाइल सेव करें',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
           ),
         ],
